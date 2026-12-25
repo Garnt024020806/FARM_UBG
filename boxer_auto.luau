@@ -1,0 +1,686 @@
+-- Auto-boxer: walks onto its ring pad, waits for the match, then punches until it ends, and (while the
+-- menu says Start Farm = ON) queues the next match. Winner / knockdown cap / range / punch gap / ring id
+-- are read from _G.__farm, the table the farm_ui menu writes, once per match at the moment the match
+-- starts, so changing a slider mid-round cannot mix two rule sets inside one scoreline. The constants
+-- below are the fallbacks used when the menu is not loaded, so this file still runs on its own.
+-- NOTE Ring.Stats.PlayerX.Knockdowns counts knockdowns that player INFLICTED, first to 3 wins.
+-- Counters were tried and dropped: the game only scores a hit as a counter when it lands inside the
+-- victim's own swing window (Modules.Combat.CounterWindow), and timed throws from a script land either
+-- too early or too late (3 matches: 1 counter per ~50 landed gloves). Hitman also multiplies a counter
+-- by only 1.2, so it barely changes the damage. What shortens a round is landing more gloves, so both
+-- fighters swing on their own clock instead of waiting for the other one's turn.
+
+local pl = game.Players.LocalPlayer
+
+local farm = _G.__farm or {}
+_G.__farm = farm
+
+-- ค่าพวกนี้เป็นค่าตั้งต้น ใช้ตอนที่ไม่ได้เปิดเมนู farm_ui เท่านั้น
+local WINNER_NAME = "dog498765320"
+local RING_ID = 1
+local PUNCH_RANGE = 6.5
+local WALK_RANGE = 6.0
+local LOSER_KD = 2
+local EASE_GAP = 12
+local EASE_DONE = 14
+local FIRE_GAP = 0.08
+local LOOP_WAIT = 0.02
+local POLL_WAIT = 0.5
+local BETWEEN_MATCH = 3
+local BACKOFF = 5
+
+-- ค่าตั้งต้นของของใหม่ที่เพิ่มตอนชก (M1 รัว, ยกการ์ด, dash หลบ, counter, อันติ) ใช้ตอนไม่ได้เปิดเมนู farm_ui
+local ULT_EN = 100 -- พลังอันติต้องเต็ม 100 เกมถึงยอมให้กด (อ่านจาก CharacterData.UltimateEnergy)
+local ULT_CD = 8 -- กันกดอันติรัว ๆ ระหว่างรอพลังหมุนกลับ
+local ULT_HP = 45 -- เลือดอีกฝ่ายต่ำกว่า % นี้ค่อยกดอันติ
+local GUARD_EN = 18 -- พลังงานการ์ดขั้นต่ำที่จะยก ต่ำกว่านี้เสี่ยงการ์ดแตกแล้วโดนหนัก
+local REBLOCK = 0.6 -- ปล่อยการ์ดแล้วต้องรอเท่านี้ถึงยกใหม่ได้ (เกมมี debounce ของมันเอง)
+local GUARD_HOLD = 0.5 -- พอยกการ์ดให้ค้างไว้เท่านี้ ไม่งั้นการ์ดหลุดทันทีที่อีกฝ่ายหยุดเหวี่ยง กันหมัดไม่ทัน
+local HIT_LEAD = 0.35 -- นับว่าหมัดเขากำลังจะถึงเฉพาะตอนเหลือเวลาถึงโดนไม่เกินนี้ (ค่าเก่าค้างได้นาน 0.6 วิ = หยุดชกฟรี 1 ใน 3)
+local SWING_SETTLE = 0.12 -- ปล่อยการ์ดแล้วรอแค่นี้ถึงชกได้
+local DASH_STAM = 25 -- dash กินพลังราว 19 จาก 100 อย่ากดตอนพลังเหลือน้อย
+local DASH_CD = 1.2 -- เว้นระยะระหว่าง dash
+local DASH_HOLD = 0.25 -- ป้อน stick ค้างตอน dash เพราะเกมเลือกทิศ dash จาก stick
+local DASH_LEAD = 0.1 -- เริ่ม dash ก่อนหน้าต่างหลบเปิดแค่นี้ (เกมมีช่วง dash เริ่มตัวเอง)
+local HEAVY_HOLD = 0.12 -- กดหมัดหนักแล้วต้องส่งคืนปุ่ม (StopHoldingDownHeavy) ไม่งั้นเกมค้างโหมดกดคั่ง
+local FEINT_AFTER = 0.07 -- หลังปล่อยหมัดเบาแค่นี้ค่อยตามด้วยหมัดหนัก (จังหวะที่คนเล่นกด m1 แล้ว m2)
+local FEINT_BY = 0.2 -- เกินนี้ถือว่าหมัดเบาจบแล้ว ไม่ใช่หมัดหลอก
+local FEINT_CD = 1.5 -- เว้นระยะระหว่างหมัดหลอก
+local DASH_RANGE = 9 -- ไกลกว่านี้ถือว่าเขาชกไม่ถึงเรา ไม่ต้องเสียพลังหลบ
+local REWARD_WAIT = 18 -- รอดูกล่องรางวัลที่เกมสุ่มให้หลังจบแมท
+
+local isP1 = (pl.Name == "dog498765320")
+local myIndex = if isP1 then "Player1" else "Player2"
+local oppIndex = if isP1 then "Player2" else "Player1"
+local PAD_NAME = if isP1 then "Pad1" else "Pad2"
+
+local PathfindingService = game:GetService("PathfindingService")
+local mobile = game:GetService("ReplicatedStorage"):WaitForChild("MobileEvents")
+local tryPunch = mobile:WaitForChild("TryPunch")
+-- ของ 3 ตัวที่เพิ่มตอนชก (ชื่อ remote อ่านจากโค้ดเกมเอง ไม่ใช่ชื่อที่เดา)
+local tryDash = mobile:WaitForChild("TryDash")
+local setBlockEv = mobile:WaitForChild("SetBlock")
+local CounterWindow = require(game:GetService("ReplicatedStorage").Modules.Combat.CounterWindow)
+
+local MOVE = Vector3.zero
+local patched = false
+local pm = require(pl:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"))
+local controls = pm:GetControls()
+
+local store = _G.__boxer or {}
+_G.__boxer = store
+local rec = store[pl.Name] or {}
+store[pl.Name] = rec
+rec.origGMV = rec.origGMV or controls.GetMoveVector
+rec.log = {}
+rec.punches = 0
+rec.matches = 0
+rec.dashes = 0
+rec.pdodges = 0
+rec.blocks = 0
+rec.counters = 0
+rec.feints = 0
+rec.ults = 0
+rec.phase = "boot"
+rec.status = "boot"
+
+-- STATE.alive() only retires the copy that the runtime still tracks under this label. On this executor a
+-- copy whose live-reload call timed out keeps running, and three of them punched the same match at once
+-- (every log line appeared 3 times). The shared record carries a generation number, so the newest copy is
+-- the only one that can pass this check; the older ones stop walking and stop punching on their own.
+rec.gen = (rec.gen or 0) + 1
+local myGen = rec.gen
+local function alive()
+	return rec.gen == myGen and STATE.alive()
+end
+
+local function note(msg)
+	table.insert(rec.log, string.format("[%.1f] %s", os.clock(), msg))
+	if #rec.log > 60 then
+		table.remove(rec.log, 1)
+	end
+end
+
+-- The game drives locomotion from Controls:GetMoveVector() every frame, so Humanoid:MoveTo is
+-- useless while the gloves are equipped; feeding the stick is the only way to walk on demand.
+local function fakeMove(self)
+	return MOVE
+end
+
+-- A retiring previous copy of this script restores the original GetMoveVector in its cleanup, which can
+-- land after this copy already patched (live-reload order is not fixed), leaving the new copy unable to
+-- walk. Re-installing at the start of every match makes that race heal on the next attempt.
+local function installPatch()
+	if controls.GetMoveVector ~= fakeMove then
+		controls.GetMoveVector = fakeMove
+	end
+	patched = true
+end
+
+-- สถานะการ์ดที่loop ใช้ร่วมกัน: ส่ง SetBlock เฉพาะตอนที่ค่าเปลี่ยนจริง เพราะ loop วนทุก 0.02 วินาที
+-- ตอนยการ์ดเกมไม่รับหมัดของเรา (เทสต์แล้วตัวเลข Thrown ไม่เพิ่ม) เลยต้องปล่อยก่อนชกทุกครั้ง
+local blocking = false
+local lastUnblock = 0
+local function sendBlock(on)
+	if on == blocking then
+		return
+	end
+	blocking = on
+	local ok = pcall(function()
+		setBlockEv:Fire(on)
+	end)
+	if ok and not on then
+		lastUnblock = os.clock()
+	end
+end
+
+installPatch()
+
+STATE.onCleanup(function()
+	-- Only the copy that is still current may touch the shared controls; a retired copy restoring them
+	-- would switch off the patch the running copy just installed.
+	if rec.gen ~= myGen then
+		return
+	end
+	sendBlock(false)
+	MOVE = Vector3.zero
+	controls.GetMoveVector = rec.origGMV
+	patched = false
+	rec.status = "cleanup"
+end)
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function stickAlong(dir)
+	local cf = workspace.CurrentCamera.CFrame
+	local look = flat(cf.LookVector)
+	local right = flat(cf.RightVector)
+	if look.Magnitude < 0.01 or right.Magnitude < 0.01 then
+		return Vector3.zero
+	end
+	return Vector3.new(dir:Dot(right.Unit), 0, -dir:Dot(look.Unit))
+end
+
+local function stickToward(fromPos, toPos)
+	local d = flat(toPos - fromPos)
+	if d.Magnitude < 0.05 then
+		return Vector3.zero
+	end
+	return stickAlong(d.Unit)
+end
+
+local function getState()
+	local st = workspace.States:FindFirstChild(pl.Name)
+	local cd = st and st:FindFirstChild("CharacterData")
+	local occ = st and st:FindFirstChild("Occupied")
+	local char = pl.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	return cd, occ, hum, hrp
+end
+
+-- คืน (ตัวละครอีกฝ่าย, HumanoidRootPart, โฟลเดอร์พลังเลือดของเขา, โฟลเดอร์สถานะการชกของเขา)
+-- โฟลเดอร์สถานะอยู่ใน workspace.States เหมือนของเรา ใช้ดูเลือด + พลัง + ว่าเขายกการ์ดอยู่ไหม
+-- โดยไม่ต้องเดาค่าอะไรเพิ่ม (เทสต์อ่านได้จริง: Blocking/CanBlock/Punching ของเขามีค่า)
+local function getOpponent(cd)
+	local opp = cd and cd.Opponent and cd.Opponent.Value
+	if not opp then
+		return nil, nil, nil, nil
+	end
+	local ochar = opp
+	if not opp:IsA("Model") then
+		ochar = opp.Character
+	end
+	local ohrp = ochar and ochar:FindFirstChild("HumanoidRootPart")
+	local st = ochar and workspace.States:FindFirstChild(ochar.Name)
+	local ocd = st and st:FindFirstChild("CharacterData")
+	local oocc = st and st:FindFirstChild("Occupied")
+	return ochar, ohrp, ocd, oocc
+end
+
+local function findRing(wantId)
+	local id = wantId or RING_ID
+	for _, r in workspace.Rings:GetChildren() do
+		if r:GetAttribute("RingId") == id then
+			return r
+		end
+	end
+	return workspace.Rings:GetChildren()[1]
+end
+
+local function walkToPad(ring)
+	local pad = ring:FindFirstChild(PAD_NAME)
+	local base = pad and pad:FindFirstChild("Base")
+	if not base then
+		note("no pad " .. PAD_NAME)
+		return false
+	end
+	local deadline = os.clock() + 150
+	local wps, wi
+	-- หลังจบแมทเกมเคยล็อกตัวให้นิ่งสนิท (ป้อน stick แล้วความเร็วเป็น 0) เครื่องที่ติดอยู่จะเดินไป Pad ไม่ถึง
+	-- ถ้า 8 วิที่แล้วไม่ขยับเลย ให้วางตัวลงเหนือเบสของเวทีใหม่ เกมจะดึงเข้าคิวชกต่อเอง
+	local anchor, anchorAt
+	while os.clock() < deadline and alive() and farm.farmOn ~= false do
+		installPatch()
+		if pad.IsActive.Value then
+			return true
+		end
+		local cd = getState()
+		if cd and cd.Opponent.Value and cd.CurrentRingStats.Value then
+			return true
+		end
+		local _, _, hum, hrp = getState()
+		if hum and hrp and cd and cd.CanWalk.Value and not cd.Cutscene.Value then
+			if not anchor or (hrp.Position - anchor).Magnitude > 1 then
+				anchor = hrp.Position
+				anchorAt = os.clock()
+			elseif os.clock() - anchorAt > 8 then
+				local ok, err = pcall(function()
+					hrp.CFrame = base.CFrame + Vector3.new(0, 4, 0)
+				end)
+				note(if ok then "stuck, placed above pad" else "place failed " .. tostring(err))
+				anchorAt = os.clock()
+			end
+			if not wps or wi > #wps then
+				local path = PathfindingService:CreatePath({
+					AgentRadius = 3,
+					AgentHeight = 5,
+					AgentCanJump = false,
+					WaypointSpacing = 4,
+				})
+				path:ComputeAsync(hrp.Position, base.Position)
+				if path.Status == Enum.PathStatus.Success then
+					wps = path:GetWaypoints()
+				else
+					note("pad path failed " .. tostring(path.Status))
+					wps = { { Position = base.Position } }
+				end
+				wi = 1
+				while wi <= #wps and flat(wps[wi].Position - hrp.Position).Magnitude < 3 do
+					wi += 1
+				end
+			end
+			if wi <= #wps then
+				local wp = wps[wi]
+				MOVE = stickToward(hrp.Position, wp.Position)
+				if flat(wp.Position - hrp.Position).Magnitude < 3 then
+					wi += 1
+				end
+			end
+		else
+			MOVE = Vector3.zero
+		end
+		task.wait(0.05)
+	end
+	return pad.IsActive.Value
+end
+
+local function waitMatch()
+	local deadline = os.clock() + 60
+	while os.clock() < deadline and alive() and farm.farmOn ~= false do
+		local cd = getState()
+		if cd and cd.Opponent.Value and cd.CurrentRingStats.Value then
+			return cd.CurrentRingStats.Value.Parent
+		end
+		task.wait(0.2)
+	end
+	return nil
+end
+
+-- คืนการเดิน + การควบคุมให้ตัวละคร เหมือนตอนที่ยังไม่ได้รันสคริปต์
+local function handsOff()
+	sendBlock(false)
+	MOVE = Vector3.zero
+	if patched then
+		controls.GetMoveVector = rec.origGMV
+		patched = false
+	end
+end
+
+-- อ่านค่าจากเมนูหนึ่งครั้งต่อหนึ่งแมท
+local function settings()
+	return {
+		winner = farm.winner or WINNER_NAME,
+		loserKd = math.min(2, tonumber(farm.loserKd) or LOSER_KD),
+		range = tonumber(farm.punchRange) or PUNCH_RANGE,
+		gap = tonumber(farm.fireGap) or FIRE_GAP,
+		ring = tonumber(farm.ringId) or RING_ID,
+		m1 = farm.m1 ~= false,
+		guard = farm.guardOn ~= false,
+		dash = farm.dashOn ~= false,
+		counter = farm.counterOn ~= false,
+		feint = farm.feintOn ~= false,
+		ult = farm.ultOn ~= false,
+		ultHp = tonumber(farm.ultHp) or ULT_HP,
+	}
+end
+
+-- กล่องรางวัลหลังจบแมท = PlayerGui.Common.Crate (/frame สำเร็จรูปที่เกมเปิดเองตอนมีของให้)
+-- เกมจะสุ่มให้เฉพาะแมทที่ชกเข้าเงื่อนไข (ต่อยรัว ยกการ์ดกันหมัด หลบหมัด อันติ สวนหมัด)
+-- ถ้าจบแมทแบบยืนเฉยๆ จะไม่มีกล่องโผล่มาเลย ลองกับ script เดิม 11 รอบที่จบแมท = ไม่เด้งสักครั้ง
+-- หน้าที่ตรงนี้คือ อยู่รอให้กล่องโผล่และจ่ายของเสร็จ แล้วค่อยไปแมทใหม่ ไม่งั้นกล่องจะหลุด
+-- ปุ่มข้ามเป็น BindableEvent ชื่อ Skip.SkipCrate (กดข้ามอนิเมชั่นให้จบไว)
+local function collectReward()
+	local pg = pl:FindFirstChildOfClass("PlayerGui")
+	local common = pg and pg:FindFirstChild("Common")
+	local crate = common and common:FindFirstChild("Crate")
+	if not crate then
+		note("no crate frame in this client")
+		return false
+	end
+	local start = os.clock()
+	local saw = false
+	local skipped = false
+	while os.clock() - start < REWARD_WAIT and alive() do
+		local gone = os.clock() - start
+		if crate.Visible then
+			if not saw then
+				saw = true
+				note("reward crate rolled")
+			end
+			if (not skipped) and gone > 2 then
+				skipped = true
+				pcall(function()
+					local skip = crate:FindFirstChild("Skip")
+					local ev = skip and skip:FindFirstChild("SkipCrate")
+					if ev then
+						ev:Fire()
+					end
+				end)
+			end
+		elseif saw and gone > 4 then
+			break
+		elseif (not saw) and gone > 6 then
+			note("no reward crate this match (fight conditions not met?)")
+			break
+		end
+		task.wait(0.2)
+	end
+	return saw
+end
+
+-- ชกหนึ่งแมท คืน true เมื่อจบแมทจริง (false = ไปไม่ถึงเวที หรือถูกกดหยุดกลางทาง)
+local function runMatch(s)
+	local iWin = (pl.Name == s.winner)
+	installPatch()
+	rec.phase = "walk-to-pad"
+	local ring = findRing(s.ring)
+	note(string.format(
+		"walking to %s ring %s winner=%s kd=%s range=%s gap=%s",
+		PAD_NAME,
+		tostring(ring:GetAttribute("RingId")),
+		tostring(s.winner),
+		tostring(s.loserKd),
+		tostring(s.range),
+		tostring(s.gap)
+	))
+	if not walkToPad(ring) then
+		handsOff()
+		if farm.farmOn == false then
+			rec.status = "farm-off"
+		else
+			rec.status = "no-pad"
+			note("never reached pad")
+		end
+		return false
+	end
+	rec.phase = "waiting-match"
+	MOVE = Vector3.zero
+	local stats = waitMatch()
+	if not stats then
+		handsOff()
+		if farm.farmOn == false then
+			rec.status = "farm-off"
+		else
+			rec.status = "no-match"
+			note("match never started")
+		end
+		return false
+	end
+	rec.phase = "fight"
+	local myKD0 = stats[myIndex].Knockdowns.Value
+	local oppKD0 = stats[oppIndex].Knockdowns.Value
+	note(string.format("match on, kd base me=%d opp=%d", myKD0, oppKD0))
+
+	-- เก็บว่าจบแมทจริงไว้ในตัวแปรของรอบนี้ เพราะ rec.status ลากค่าค้างมาจากแมทก่อนได้
+	local ended = false
+	local ok, err = pcall(function()
+		local lastFire = 0
+		local lastDash = 0
+		local lastUlt = 0
+		local lastFeint = 0
+		local releaseAt = 0
+		local dodgeVec
+		local dodgeUntil = 0
+		local side = 1
+		local pending
+		local guardUntil = 0
+		while alive() and farm.farmOn ~= false do
+			installPatch()
+			local cd, occ, _, hrp = getState()
+			if cd and occ and hrp then
+				local ochar, ohrp, ocd, oocc = getOpponent(cd)
+				local crs = cd.CurrentRingStats.Value
+				if (not ohrp) or (not crs) then
+					ended = true
+					rec.status = "match-ended"
+					note("match ended")
+					break
+				end
+				local myStats = crs.Parent:FindFirstChild(myIndex)
+				local oppStats = crs.Parent:FindFirstChild(oppIndex)
+				if myStats and oppStats then
+					local myT = myStats.Thrown.Value
+					if pending then
+						if myT > pending.t or occ.Punching.Value then
+							pending = nil
+						elseif os.clock() - pending.at > 0.5 then
+							note("throw not registered")
+							pending = nil
+						end
+					end
+					local toOpp = flat(ohrp.Position - hrp.Position)
+					local dist = toOpp.Magnitude
+					local myKd = myStats.Knockdowns.Value - myKD0
+					local oppKd = oppStats.Knockdowns.Value - oppKD0
+					-- Knockdowns counts knockdowns inflicted. Nobody stands still and nobody retreats: both
+					-- sides keep throwing gloves until the game ends the match. "easing" changes the gloves
+					-- and the rhythm only, never the fighting:
+					--   designated loser  -> light + slow once it has inflicted loserKd (stops scoring)
+					--   designated winner -> light + slow only while the loser has not reached loserKd yet,
+					--     so it never leads the scoreline before the quota is met. After that it swings heavy
+					--     again to close the match out at 3-loserKd.
+					-- Match 1 ended 3-1 and match 3 ended 2-3 (loser won) because the winner was still easing
+					-- at a level score; both sides going light at 2-2 stalled the finish and the loser's light
+					-- gloves kept landing. Only the loser holds back once the quota is met.
+					local easeMul = 0
+					if iWin then
+						if oppKd < s.loserKd then
+							easeMul = EASE_GAP
+						end
+					elseif myKd >= s.loserKd then
+						easeMul = EASE_DONE
+					end
+					local easing = easeMul > 0
+					rec.score = string.format("%d-%d", myKd, oppKd)
+					rec.mode = if easing then "light" else "heavy"
+					local now = os.clock()
+					local me = hrp.Parent
+					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
+					local swing = (ochar and ochar:GetAttribute("Punching")) ~= nil
+					-- หมัดที่เขากำลังจะถึงเรา: เกมเขียน LocalPendingHitUntil บนตัวเรา (เวลาฐานเซิร์ฟเวอร์)
+					local incoming = false
+					local hitUntil = me:GetAttribute("LocalPendingHitUntil")
+					if type(hitUntil) == "number" then
+						local lead = hitUntil - workspace:GetServerTimeNow()
+						incoming = lead > 0 and lead <= HIT_LEAD
+					end
+					-- ทิศ + หน้าต่างที่เกมขอสำหรับ "หลบเนียน": เขียนไว้บนตัวเราเองตอนหมัดอีกฝ่ายกำลังจะถึง
+					-- เวลาในหน้าต่างนี้เป็นวินาทีเดียวกับ os.clock() (เทสต์แล้ว closeAt อยู่ถัดจาก now ~0.1 วิ)
+					local openAt = me:GetAttribute("IncomingDodgeOpens")
+					local closeAt = me:GetAttribute("IncomingDodgeCloses")
+					local need = me:GetAttribute("NeededDirection")
+					local dodgeWorld
+					if need == "Right" then
+						dodgeWorld = hrp.CFrame.RightVector
+					elseif need == "Left" then
+						dodgeWorld = -hrp.CFrame.RightVector
+					elseif need == "Forward" then
+						dodgeWorld = hrp.CFrame.LookVector
+					elseif need == "Backward" then
+						dodgeWorld = -hrp.CFrame.LookVector
+					end
+					-- ต้องเช็คหน้าต่างด้วย เพราะเกมไม่ลบ NeededDirection หลังหมัดจบ ค่าเก่าจะค้างอยู่
+					local inWindow = (type(openAt) == "number") and (type(closeAt) == "number")
+						and now > openAt - DASH_LEAD and now < closeAt
+					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้
+					local wantDash = s.dash and dist <= DASH_RANGE and (inWindow or swing or incoming)
+						and (not occ.Dashing.Value) and (not occ.Punching.Value) and (not occ.Stunned.Value)
+						and cd.Stamina.Value >= DASH_STAM and now - lastDash >= DASH_CD
+					if wantDash then
+						-- ทิศ dash มาจาก stick ที่ป้อนอยู่ตอนเกมเริ่ม dash ถ้าป้อนศูนย์จะ ณ ที่เดิมไม่พ้นหมัด
+						-- เลยป้อนค้างไว้ DASH_HOLD วิ ตั้งแต่ก่อนส่งคำสั่ง
+						local dir = dodgeWorld or (toOpp.Unit:Cross(Vector3.yAxis) * side)
+						side = -side
+						lastDash = now
+						dodgeUntil = now + DASH_HOLD
+						dodgeVec = stickAlong(dir)
+						MOVE = dodgeVec
+						sendBlock(false)
+						pcall(function()
+							tryDash:Fire()
+						end)
+						rec.dashes = rec.dashes + 1
+						if inWindow and dodgeWorld then
+							rec.pdodges = rec.pdodges + 1
+						end
+					end
+					if now < dodgeUntil and dodgeVec then
+						MOVE = dodgeVec
+					elseif cd.CanWalk.Value and not cd.Cutscene.Value and dist > 0.05 then
+						-- Keep the pocket: step back in when pushed out of reach, hold ground inside it.
+						MOVE = if dist > WALK_RANGE then stickAlong(toOpp.Unit) else Vector3.zero
+					else
+						MOVE = Vector3.zero
+					end
+
+					-- หมัดมี 3 แบบตามที่คนเล่นกดเมาส์: เบา (m1 ยัปตอดเลือด), หนัก (m2 ตัดเลือด/เจาะการ์ด),
+					-- หลอก (feint = กด m1 แล้วตาม m2 ตอนยังอยู่ในหน้าต่างหลอก ของที่อีกฝ่ายเห็นเป็น yap แต่ลงเป็นหนัก)
+					local free = occ.CanPunch.Value and (not occ.Stunned.Value)
+					local canPunch = free and (not occ.Punching.Value)
+					-- No turn-taking: waiting for the other glove to land first roughly halved how many
+					-- punches connected, which is what made a round run long.
+					local gap = if easing then s.gap * easeMul else s.gap
+					-- สวนหมัด: ส่งทันทีที่อีกฝ่ายกำลังเหวี่ยงและหน้าต่างสวนของเขายังเปิด ไม่ต้องรอจังหวะ gap
+					local counter = s.counter and swing and canPunch and dist <= s.range
+						and CounterWindow.IsOpen(ochar)
+					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
+					local since = now - lastFire
+					local feint = s.feint and (not easing) and dist <= s.range and occ.Punching.Value
+						and (not occ.Stunned.Value) and (not occ.Dashing.Value)
+						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
+					local oppGuarding = (oocc and oocc.Blocking.Value) == true
+					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
+					local heavy = (not easing) and (oppGuarding or (not s.m1))
+					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
+					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
+					local due = dist <= s.range and (not incoming) and now >= guardUntil
+						and (feint or (canPunch and (counter or now - lastFire >= gap)))
+					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
+					local ult = false
+					if s.ult and ocd and canPunch and (not blocking) and dist <= s.range
+						and cd.UltimateEnergy.Value >= ULT_EN and now - lastUlt >= ULT_CD
+						and not me:GetAttribute("PerformingUltimate") then
+						ult = 100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value) <= s.ultHp
+					end
+					-- กด m2 แล้วต้องส่งคืนปุ่มด้วย ไม่งั้นเกมถือว่ายังกดค้าง (โค้ดเกมเรียก ReleaseHeavyAttackInput)
+					if releaseAt > 0 and now >= releaseAt then
+						releaseAt = 0
+						pcall(function()
+							tryPunch:Fire({ StopHoldingDownHeavy = true, InputType = "Heavy" })
+						end)
+					end
+					if ult then
+						sendBlock(false)
+						if now - lastUnblock >= SWING_SETTLE then
+							tryPunch:Fire({ IsUltimate = true })
+							lastUlt = now
+							lastFire = now
+							rec.ults = rec.ults + 1
+							note(string.format(
+								"ultimate, opp hp %.0f%%",
+								100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value)
+							))
+						end
+					elseif due then
+						-- ตอนยกการ์ดเกมไม่รับหมัดตัวเอง เลยปล่อยการ์ดก่อนชกทุกครั้ง
+						if blocking then
+							sendBlock(false)
+						elseif now - lastUnblock >= SWING_SETTLE then
+							-- หมัดหลอกคือหมัดหนักที่ส่งตอน animation เบายังไม่จบ
+							local isHeavy = feint or heavy
+							tryPunch:Fire({ IsHeavy = isHeavy })
+							if isHeavy then
+								releaseAt = now + HEAVY_HOLD
+							end
+							lastFire = now
+							rec.punches = rec.punches + 1
+							if feint then
+								lastFeint = now
+								rec.feints = rec.feints + 1
+							end
+							if counter then
+								rec.counters = rec.counters + 1
+							end
+							pending = { t = myT, at = now }
+						end
+					else
+						-- การ์ดค้างตอนโดนรัว: ยกตอนมีหมัดเขากำลังจะถึง แม้ตอนนั้น animation หมัดเราวิ่งอยู่
+						-- (แบบเดิมบังคับว่าต้องไม่ได้ชก = การ์ดไม่ยกเลย Defended เป็น 0 ทั้งแมท)
+						local lowEn = cd.BlockEnergy.Value < GUARD_EN
+						if s.guard and (not blocking) and (not lowEn) and (swing or incoming)
+							and occ.CanBlock.Value and now - lastUnblock >= REBLOCK then
+							sendBlock(true)
+							guardUntil = now + GUARD_HOLD
+							rec.blocks = rec.blocks + 1
+						elseif blocking and (swing or incoming) then
+							-- เขายังเหวี่ยงไม่หยุด ต่อเวลาค้างการ์ดออกไปอีก
+							guardUntil = now + GUARD_HOLD
+						elseif blocking and ((not s.guard) or lowEn or occ.Stunned.Value
+							or (now >= guardUntil and (not swing) and (not incoming))) then
+							sendBlock(false)
+						end
+					end
+				end
+			end
+			task.wait(LOOP_WAIT)
+		end
+	end)
+
+	-- ตัวที่โดน copy ใหม่แทนที่แล้ว ปล่อยให้ copy ใหม่คุมของร่วมกันเอง
+	-- ไม่งั้นค่า phase/status ที่ตัวเก่าเขียนทับทีหลังจะทำให้เมนูแสดงสถานะผิด (เคยเป็น "done" ทั้งที่ยังชกอยู่)
+	if rec.gen ~= myGen then
+		return ended
+	end
+	handsOff()
+	if farm.farmOn == false then
+		rec.status = "farm-off"
+		note("stopped by the menu during the match")
+	elseif not ok then
+		rec.status = "error: " .. tostring(err)
+		note("err " .. tostring(err))
+	elseif ended then
+		rec.status = "match-ended"
+	else
+		rec.status = "loop-exit"
+	end
+	if ended then
+		rec.phase = "reward"
+		local got = collectReward()
+		rec.rewards = (rec.rewards or 0) + (if got then 1 else 0)
+		rec.matches = rec.matches + 1
+		rec.phase = "done"
+		note(string.format(
+			"match %d finished, score %s, reward %s",
+			rec.matches,
+			tostring(rec.score),
+			if got then "rolled" else "none"
+		))
+		return true
+	end
+	rec.phase = "done"
+	return false
+end
+
+-- วงหลัก: Start Farm ปิด = หยุดทันทีพร้อมคืนการควบคุม, จบแมทแล้วดู Requeue ว่าจะขึ้นชกแมทใหม่ไหม
+local armed = true
+while alive() do
+	if farm.farmOn == false then
+		handsOff()
+		armed = true
+		rec.phase = "stopped"
+		rec.status = "farm-off"
+		task.wait(POLL_WAIT)
+	elseif not armed then
+		handsOff()
+		rec.phase = "finished"
+		rec.status = "one-match-only"
+		task.wait(POLL_WAIT)
+	else
+		local finished = runMatch(settings())
+		handsOff()
+		if alive() then
+			if finished then
+				armed = (farm.requeue ~= false)
+			end
+			task.wait(if finished then BETWEEN_MATCH else BACKOFF)
+		end
+	end
+end
+-- reaching here means a newer copy replaced this one, so leave the shared controls to it
+if rec.gen == myGen then
+	handsOff()
+	rec.phase = "exit"
+end

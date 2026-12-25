@@ -1,0 +1,391 @@
+-- Farm menu: one Rayfield window that starts/stops the boxing run and holds every knob that used to be
+-- hardcoded at the top of the other three scripts. Settings live in _G.__farm (shared by every script in
+-- this client), and each worker script reads that table while it loops, so moving a slider here changes
+-- the farm without reloading anything. Defaults are the values the scripts already had, so the workers
+-- still run correctly if this menu is never loaded.
+--
+-- One menu per client. ผู้ชนะ + knockdown ฝ่ายแพ้ ต้องตั้งเหมือนกันทั้งสองบัญชี เพราะ _G แยกกันคนละ process
+-- Reload-safe: label farm_ui, cleanup calls window:Unload() so reloading does not stack a second menu.
+
+local pl = game.Players.LocalPlayer
+local players = game:GetService("Players")
+
+local REFRESH = 1.5
+local LOG_LINES = 8
+local PROTECTED = { "Jollysome's Gift", "Festive Re-Roll", "Christmas Unusual" }
+
+local cfg = _G.__farm or {}
+_G.__farm = cfg
+local DEFAULTS = {
+	farmOn = true,
+	requeue = true,
+	winner = "dog498765320",
+	loserKd = 2,
+	punchRange = 6.5,
+	fireGap = 0.08,
+	ringId = 1,
+	m1 = true,
+	guardOn = true,
+	dashOn = true,
+	counterOn = true,
+	feintOn = true,
+	ultOn = true,
+	ultHp = 45,
+	questOn = true,
+	questScan = 15,
+	afkOn = true,
+	afkEvery = 30,
+}
+for key, value in pairs(DEFAULTS) do
+	if cfg[key] == nil then
+		cfg[key] = value
+	end
+end
+if type(cfg.questSkip) ~= "table" then
+	cfg.questSkip = {}
+	for _, name in ipairs(PROTECTED) do
+		cfg.questSkip[name] = true
+	end
+end
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+local window = Rayfield:CreateWindow({
+	name = "Garn Farm",
+	subtitle = "boxing " .. pl.Name,
+	sidebarLayout = true,
+	configuration = { autoSave = true, autoLoad = true, fileName = "GarnFarm_" .. pl.Name },
+})
+
+STATE.onCleanup(function()
+	_G.__farmUI = nil
+	pcall(function()
+		window:Unload()
+	end)
+end)
+
+-- ทางลัดสำหรับ script/ทดสอบ: _G.__farmUI:Get("FarmOn") อ่านค่า, _G.__farmUI.Flags.FarmOn:Set(false) สลับสวิตช์
+_G.__farmUI = window
+
+-- Farm ----------------------------------------------------------------------
+local farmTab = window:CreateTab({ name = "Farm", icon = 84750991656135 })
+
+farmTab:CreateSection({ name = "Start farm" })
+farmTab:CreateToggle({
+	name = "Start Farm",
+	description = "เปิด = เดินขึ้นเวทีชกเรื่อยๆ ปิด = หยุดทันทีพร้อมคืนการควบคุมให้ตัวละคร",
+	flag = "FarmOn",
+	value = cfg.farmOn,
+	callback = function(on)
+		cfg.farmOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ชกแมทใหม่อัตโนมัติ",
+	description = "ปิดแล้วจะชกแค่แมทเดียวจบ แล้วรอให้กด start ใหม่อีกครั้ง",
+	flag = "Requeue",
+	value = cfg.requeue,
+	callback = function(on)
+		cfg.requeue = on
+	end,
+})
+
+farmTab:CreateSection({ name = "Setting แมท (มีผลตอนเริ่มแมทถัดไป)" })
+local winnerBox = farmTab:CreateDropdown({
+	name = "ผู้ชนะ",
+	description = "ตั้งเหมือนกันทั้ง 2 เครื่อง (ค่านี้จำแยกกันคนละ client)",
+	flag = "Winner",
+	options = {},
+	value = cfg.winner,
+	callback = function(name)
+		if name then
+			cfg.winner = name
+		end
+	end,
+})
+local playerSig = ""
+local function refreshPlayers()
+	local names = {}
+	for _, p in ipairs(players:GetPlayers()) do
+		table.insert(names, p.Name)
+	end
+	table.sort(names)
+	local sig = table.concat(names, ",")
+	if sig == playerSig then
+		return
+	end
+	playerSig = sig
+	winnerBox:Refresh(names)
+end
+refreshPlayers()
+winnerBox:Refresh(winnerBox.value)
+
+farmTab:CreateSlider({
+	name = "Knockdown ที่ฝ่ายแพ้ต้องทำ",
+	description = "ฝ่ายแพ้ต้องต่อยให้ลงเท่านี้ก่อน (สกอร์จะจบ 3-เลขนี้) ช่วงรอ มันกับฝ่ายชนะจะชกเบาๆ ประคองกันอยู่ ทั้งคู่ไม่ยืนนิ่ง",
+	flag = "LoserKd",
+	range = { 0, 2 },
+	increment = 1,
+	value = cfg.loserKd,
+	callback = function(v)
+		cfg.loserKd = v
+	end,
+})
+farmTab:CreateSlider({
+	name = "ระยะชก",
+	flag = "PunchRange",
+	range = { 3, 10 },
+	increment = 0.5,
+	suffix = " studs",
+	value = cfg.punchRange,
+	callback = function(v)
+		cfg.punchRange = v
+	end,
+})
+farmTab:CreateSlider({
+	name = "หนาระหว่างหมัด",
+	description = "น้อย = หมัดถี่ แต่ถ้าเน็ตหนืดจะส่งไม่ทัน",
+	flag = "FireGap",
+	range = { 0.03, 0.5 },
+	increment = 0.01,
+	suffix = " วิ",
+	value = cfg.fireGap,
+	callback = function(v)
+		cfg.fireGap = v
+	end,
+})
+farmTab:CreateSlider({
+	name = "เลขเวที",
+	flag = "RingId",
+	range = { 1, 4 },
+	increment = 1,
+	value = cfg.ringId,
+	callback = function(v)
+		cfg.ringId = v
+	end,
+})
+
+-- ของที่ทำได้ตอนชก (เกมให้รางวัลสุ่มตอนจบแมทเฉพาะแมทที่ชกเข้าเงื่อนไขพวกนี้)
+farmTab:CreateSection({ name = "ระหว่างชก (ปิดแล้วมีผลทันที)" })
+farmTab:CreateToggle({
+	name = "M1 รัว",
+	description = "เปิด = ต่อยหมัดเบาถี่ๆ ตลอด ปิด = สลับหนักเบา (หมัดหนักเร็วกว่าแต่หนืดกว่า)",
+	flag = "M1",
+	value = cfg.m1,
+	callback = function(on)
+		cfg.m1 = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ยกการ์ดกันหมัด",
+	description = "ยกตอนอีกฝ่ายเหวี่ยงหมัดเท่านั้น ปล่อยก่อนชกทุกครั้ง (ตอนยกการ์ดเกมไม่รับหมัดเรา) พลังการ์ดใกล้หมดจะปล่อยกันการ์ดแตก",
+	flag = "GuardOn",
+	value = cfg.guardOn,
+	callback = function(on)
+		cfg.guardOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "dash หลบหมัด",
+	description = "กดหลบตอนหมัดอีกฝ่ายกำลังจะถึง ถ้าเกมบอกทิศที่ต้องหลบ (NeededDirection) จะหลบแบบ perfect",
+	flag = "DashOn",
+	value = cfg.dashOn,
+	callback = function(on)
+		cfg.dashOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "counter สวนหมัด",
+	description = "ส่งหมัดทันทีที่หน้าต่างสวนของอีกฝ่ายเปิด ไม่ต้องรอจังหวะปกติ",
+	flag = "CounterOn",
+	value = cfg.counterOn,
+	callback = function(on)
+		cfg.counterOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "feint หมัดหลอก",
+	description = "กด m1 แล้วตาม m2 ทันทีตอนหน้าต่างหลอกยังเปิด อีกฝ่ายเห็นเป็น yap แต่ลงเป็นหมัดหนัก",
+	flag = "FeintOn",
+	value = cfg.feintOn,
+	callback = function(on)
+		cfg.feintOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "กดอันติ (ปุ่ม Q)",
+	description = "อันติ = TryPunch IsUltimate เกมยอมให้กดตอนพลังครบ 100",
+	flag = "UltOn",
+	value = cfg.ultOn,
+	callback = function(on)
+		cfg.ultOn = on
+	end,
+})
+farmTab:CreateSlider({
+	name = "เลือดอีกฝ่าย % ที่กดอันติ",
+	flag = "UltHp",
+	range = { 5, 90 },
+	increment = 5,
+	suffix = " %",
+	value = cfg.ultHp,
+	callback = function(v)
+		cfg.ultHp = v
+	end,
+})
+
+-- Quests --------------------------------------------------------------------
+local questTab = window:CreateTab({ name = "Quest", icon = 93364949241311 })
+
+questTab:CreateSection({ name = "Auto claim" })
+questTab:CreateToggle({
+	name = "กดรับเควสต์อัตโนมัติ",
+	flag = "QuestOn",
+	value = cfg.questOn,
+	callback = function(on)
+		cfg.questOn = on
+	end,
+})
+questTab:CreateSlider({
+	name = "เวลาเว้นแต่ละรอบ",
+	flag = "QuestScan",
+	range = { 5, 120 },
+	increment = 5,
+	suffix = " วิ",
+	value = cfg.questScan,
+	callback = function(v)
+		cfg.questScan = v
+	end,
+})
+questTab:CreateSection({ name = "เควสต์ที่ห้ามกดรับ (เก็บไว้กดเอง)" })
+for _, name in ipairs(PROTECTED) do
+	questTab:CreateToggle({
+		name = "ข้าม " .. name,
+		description = "เปิดไว้ = สคริปต์จะไม่กดรับเควสต์นี้",
+		flag = "Keep_" .. name,
+		value = cfg.questSkip[name] ~= false,
+		callback = function(keep)
+			cfg.questSkip[name] = keep
+		end,
+	})
+end
+
+-- Anti-AFK ------------------------------------------------------------------
+local afkTab = window:CreateTab({ name = "Anti-AFK", icon = 100604009889706 })
+
+afkTab:CreateSection({ name = "กันหลุดเพราะ idle" })
+afkTab:CreateToggle({
+	name = "ขยับเมาส์กันหลุด",
+	description = "ได้ผลเฉพาะตอนหน้าต่าง Roblox เป็นหน้าต่างที่อยู่หน้าสุด",
+	flag = "AfkOn",
+	value = cfg.afkOn,
+	callback = function(on)
+		cfg.afkOn = on
+	end,
+})
+afkTab:CreateSlider({
+	name = "ขยับทุก",
+	flag = "AfkEvery",
+	range = { 5, 120 },
+	increment = 5,
+	suffix = " วิ",
+	value = cfg.afkEvery,
+	callback = function(v)
+		cfg.afkEvery = v
+	end,
+})
+
+-- Status --------------------------------------------------------------------
+local statusTab = window:CreateTab({ name = "Status", icon = 85925158736685 })
+
+statusTab:CreateSection({ name = "ตอนนี้" })
+local nowText = statusTab:CreateText({ name = "สถานะ", text = "กำลังอ่านข้อมูล..." })
+statusTab:CreateSection({ name = "เหตุการณ์ล่าสุด" })
+local logBox = statusTab:CreateConsole({ name = "log", height = 220, follow = true, maxLines = 40 })
+
+local function short(v)
+	local s = tostring(v)
+	return #s > 22 and string.sub(s, 1, 22) .. ".." or s
+end
+
+local function tail(log)
+	local out = {}
+	for i = math.max(1, #log - LOG_LINES + 1), #log do
+		table.insert(out, log[i])
+	end
+	return out
+end
+
+local function statusLine(tag, rec, keys)
+	local bits = {}
+	for _, key in ipairs(keys) do
+		table.insert(bits, key .. "=" .. short(rec[key]))
+	end
+	return tag .. " " .. table.concat(bits, " ")
+end
+
+-- Rayfield วัดความสูงของข้อความอธิบาย (description) ตอนที่ยังไม่ได้หน้ากว้างจริง ตอนนั้นมันกว้างแค่ ~8px
+-- เลยตัดบรรทัดทีละตัวอักษร กลายเป็นกล่องสูง 700-900px ดันของอื่นข้างล่างหลุดไปนอกจอ (เมนูเหลือเห็นแต่สวิตช์บนสุด)
+-- แตะข้อความเป็นค่าเดิมให้เกมวัดใหม่ ความสูงจะกลับมาเป็นบรรทัดเดียว
+local function refit()
+	local fixed = 0
+	for _, tab in pairs(window.tabs) do
+		for _, lbl in ipairs(tab.tabPage:GetDescendants()) do
+			if lbl:IsA("TextLabel") and lbl.TextBounds.X < 24 and lbl.TextBounds.Y > 40 then
+				local t = lbl.Text
+				lbl.Text = ""
+				lbl.Text = t
+				fixed += 1
+			end
+		end
+	end
+	return fixed
+end
+
+window:Navigate(farmTab)
+refit()
+
+local refitLeft = 8
+while STATE.alive() do
+	-- หน้าจอขยายตัวช้ากว่าตอนสร้างของในเมนู เลยต้องวัดซ้ำอีกพักหนึ่งก่อนปล่อยให้นิ่ง
+	if refitLeft > 0 then
+		refit()
+		refitLeft -= 1
+	end
+	refreshPlayers()
+	local b = (_G.__boxer or {})[pl.Name] or {}
+	local q = (_G.__quest or {})[pl.Name] or {}
+	local a = (_G.__antiafk or {})[pl.Name] or {}
+	nowText:Set(string.format(
+		"farm %s | แมท %s (%s) | หมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
+		if cfg.farmOn then "ON" else "OFF",
+		short(b.phase or "-"),
+		short(b.score or b.status or "-"),
+		tostring(b.punches or 0),
+		tostring(b.dashes or 0),
+		tostring(b.pdodges or 0),
+		tostring(b.blocks or 0),
+		tostring(b.counters or 0),
+		tostring(b.feints or 0),
+		tostring(b.ults or 0),
+		tostring(b.rewards or 0),
+		short(q.ver or "ไม่รัน"),
+		tostring(q.claims or 0),
+		tostring(q.cash or "-"),
+		short(a.status or "ไม่รัน"),
+		tostring(a.pokes or 0),
+		tostring(a.arrivals or 0),
+		tostring(a.idled or 0)
+	))
+	local lines = {}
+	for _, src in ipairs({
+		{ "boxer", b, { "phase", "status", "score", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards" } },
+		{ "quest", q, { "phase", "status", "claims", "cash" } },
+		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
+	}) do
+		table.insert(lines, statusLine(src[1], src[2], src[3]))
+		for _, line in ipairs(tail(src[2].log or {})) do
+			table.insert(lines, "  " .. line)
+		end
+	end
+	logBox:Set(table.concat(lines, "\n"))
+	task.wait(REFRESH)
+end

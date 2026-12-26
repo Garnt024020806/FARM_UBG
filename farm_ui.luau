@@ -24,6 +24,8 @@ local DEFAULTS = {
 	easeMul = 2,
 	loserHeavy = true,
 	humanOn = true,
+	fastOn = false,
+	lockOn = false,
 	punchRange = 6.5,
 	fireGap = 0.30,
 	ringId = 1,
@@ -95,7 +97,7 @@ farmTab:CreateToggle({
 farmTab:CreateSection({ name = "Setting แมท (มีผลตอนเริ่มแมทถัดไป)" })
 local winnerBox = farmTab:CreateDropdown({
 	name = "ผู้ชนะ",
-	description = "ตั้งเหมือนกันทั้ง 2 เครื่อง (ค่านี้จำแยกกันคนละ client)",
+	description = "ตั้งเหมือนกันทั้ง 2 เครื่อง (ค่านี้จำแยกกันคนละ client) | เลือก none = ไม่ต้องเลือกว่าใครชนะ ชกนัวกันจนจบแมท",
 	flag = "Winner",
 	options = {},
 	value = cfg.winner,
@@ -119,7 +121,8 @@ local function refreshPlayers(force)
 	end
 	playerSig = sig
 	playerNames = names
-	winnerBox:Refresh(names)
+	-- "none" = ไม่ตั้งผู้ชนะ สองฝ่ายชกกันจริงจนเกมจบ (ต้องมีในตัวเลือก dropdown ถึงเลือกได้)
+	winnerBox:Refresh({ "none", table.unpack(names) })
 end
 refreshPlayers()
 winnerBox:Refresh(winnerBox.value)
@@ -131,16 +134,18 @@ farmTab:CreateButton({
 	description = "กดถ้ารายชื่อใน dropdown ผู้ชนะไม่ครบ",
 	callback = function()
 		refreshPlayers(true)
-		local here = false
-		for _, name in ipairs(playerNames) do
-			if name == cfg.winner then
-				here = true
-				break
-			end
-		end
 		local content = table.concat(playerNames, ", "):sub(1, 160)
-		if not here then
-			content = "ผู้ชนะที่ตั้งไว้ (" .. tostring(cfg.winner) .. ") ไม่ได้อยู่ในแมพนี้ | " .. content
+		if cfg.winner ~= "none" then
+			local here = false
+			for _, name in ipairs(playerNames) do
+				if name == cfg.winner then
+					here = true
+					break
+				end
+			end
+			if not here then
+				content = "ผู้ชนะที่ตั้งไว้ (" .. tostring(cfg.winner) .. ") ไม่ได้อยู่ในแมพนี้ | " .. content
+			end
 		end
 		window:Notify({ title = "เจอ " .. #playerNames .. " คน", content = content })
 	end,
@@ -164,6 +169,24 @@ farmTab:CreateToggle({
 	value = cfg.humanOn,
 	callback = function(on)
 		cfg.humanOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "โหมดนัว จบแมทให้ไวที่สุด",
+	description = "ไม่ต้องมีผู้ชนะที่ตั้งไว้ ไม่มีฝ่ายประคองสกอร์ ไล่ชกกันจริงทั้งคู่ แต่ 150 วิแรกยังชกเบาๆ กันแมทจบเร็วเกิน (เร็วไป stats จะดูไม่เป็นคน) พอครบ 150 วิถึงใส่หมด",
+	flag = "FastOn",
+	value = cfg.fastOn,
+	callback = function(on)
+		cfg.fastOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ผู้ชนะชนะ 100%",
+	description = "ใช้ได้ตอนตั้งผู้ชนะจริง (ไม่ใช่ none) — ฝ่ายที่ต้องแพ้จะทำ knockdown ได้แค่ 2 แล้วหยุดชกหยุดกัน ยืนให้เขาปิดแมทที่ 3-2",
+	flag = "LockOn",
+	value = cfg.lockOn,
+	callback = function(on)
+		cfg.lockOn = on
 	end,
 })
 farmTab:CreateToggle({
@@ -277,7 +300,8 @@ farmTab:CreateToggle({
 	end,
 })
 farmTab:CreateSlider({
-	name = "เลือดอีกฝ่าย % ที่กดอันติ",
+	name = "เลือดตัวเอง % ที่กดอันติ",
+	description = "กด Q ตอนเลือดเราเหลือเท่านี้ (ยิ่งน้อยยิ่งรอเสียนาน) และห้าม dash หลบอันติทุกครั้ง",
 	flag = "UltHp",
 	range = { 5, 90 },
 	increment = 5,
@@ -357,6 +381,9 @@ local nowText = statusTab:CreateText({ name = "สถานะ", text = "กำ�
 statusTab:CreateSection({ name = "เหตุการณ์ล่าสุด" })
 local logBox = statusTab:CreateConsole({ name = "log", height = 220, follow = true, maxLines = 40 })
 
+statusTab:CreateSection({ name = "เวลาที่ใช้แต่ละแมท" })
+local histBox = statusTab:CreateConsole({ name = "history", height = 150, follow = true, maxLines = 12 })
+
 local function short(v)
 	local s = tostring(v)
 	return #s > 22 and string.sub(s, 1, 22) .. ".." or s
@@ -411,11 +438,12 @@ while STATE.alive() do
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}
 	nowText:Set(string.format(
-		"farm %s | boxer %s | แมท %s (%s) | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
+		"farm %s | boxer %s | แมท %s (%s) | เวลาแมทนี้ %s | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
 		if cfg.farmOn then "ON" else "OFF",
 		short(b.ver or "ไม่รัน"),
 		short(b.phase or "-"),
 		short(b.score or b.status or "-"),
+		short(b.elapsed or "-"),
 		short(b.style or "-"),
 		tostring(b.myRate or 0),
 		short(b.oppStyle or "-"),
@@ -448,5 +476,7 @@ while STATE.alive() do
 		end
 	end
 	logBox:Set(table.concat(lines, "\n"))
+	-- ประวัติแมทข้าม reload ไม่ได้ (rec.history เก็บต่อ) แต่ถ้าเปลี่ยน accountrecord ใหม่จะว่าง
+	histBox:Set(table.concat(b.history or {}, "\n"))
 	task.wait(REFRESH)
 end

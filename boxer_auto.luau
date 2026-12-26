@@ -32,6 +32,20 @@ local RATE_WIN = 8
 -- ถ้าอีกฝ่ายชกได้ไม่ถึง 40% ของเรา = สไตล์เราไวเกินจนล็อกเขาไว้ (เพื่อนที่ใช้สคริปต์โดนแล้วไม่ได้กล่องตอนจบแมท)
 local GIVE_FRAC = 0.4
 local GIVE = 1.5 -- ปล่อยว่างให้เขาได้เหวี่ยงจริงเท่านี้ วินาที (ไม่กัน ไม่สวน ไม่ชก)
+-- โอกาส dash หลบหมัดที่เขาส่งมา (เบา 75% หนัก 50%) และอันติห้ามหลบ
+local DODGE_LIGHT = 0.75
+local DODGE_HEAVY = 0.5
+local ULT_BLOCK_DASH = 2.0 -- หลังอีกฝ่ายใช้พลังอันติหายฮวบ ห้าม dash หลบเท่านี้ วินาที
+-- หมัดเราเพิ่งลง = ยังไล่ต่อยต่อ (chain) ไม่ต้องพัก ไม่ต้องรอจังหวะ
+local CHAIN_KEEP = 1.1
+-- เราเพิ่งโดนลดเลือด = เป็นฝ่ายโดนรัว ให้นั่งยกการ์ดค้างจนกว่าเขาจะหมดพลัง
+local HIT_KEEP = 1.2
+local STAM_EMPTY = 12 -- พลังอีกฝ่ายต่ำกว่านี้ถือว่าหมดสภาพ เป็นจังหวะสวนของเรา
+local M2_CHANCE = 0.25 -- โอกาสสลับหมัดหนักแบบสุ่ม (รวมถึงกลางชุดหมัดเบา)
+-- โหมดนัวจบไว: ไม่ตั้งฝ่ายประคอง/ฝ่ายปิด ไล่ชกกันจริง แต่ช่วงแรกยังชกเบาๆ กันแมทจบก่อนกำหนด
+local MIN_MATCH = 150 -- ต่ำสุดที่ยอมให้จบ (วิ) เร็วกว่านี้ไม่ดูเป็นคน
+-- ล็อกผู้ชนะ 100%: ฝ่ายที่ตั้งให้แพ้ เลิกชกเลิกกันทันทีที่ทำ knockdown เกือบครบ 3 เกมจะได้ปิดที่ 3-2
+local ROUNDS_TO_WIN = 3
 -- จังหวะแบบคน (ปิดได้ผ่านเมนู "ทำจังหวะแบบคน") ค่าเดิม 0.08 = ~10 หมัด/วินาที กับ dash ทุกลูกที่สงสัย
 -- คนจริงชก 2-3 หมัด/วินาที จังหวะไม่เสมอ มีพัก มีรับหมัดไม่ทัน ถ้าไม่ใส่ตัวนี้ stats ในเกมฟ้องว่าเป็น bot
 local REACT_MIN = 0.10
@@ -90,10 +104,11 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.12"
+rec.ver = "v1.14"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
+rec.history = rec.history or {} -- เวลาแต่ละแมท (mm:ss) เก็บต่อข้าม reload
 rec.dashes = 0
 rec.pdodges = 0
 rec.blocks = 0
@@ -368,6 +383,8 @@ local function settings()
 		ease = math.max(1, tonumber(farm.easeMul) or EASE_GAP),
 		loserHeavy = farm.loserHeavy ~= false,
 		human = farm.humanOn ~= false,
+		fast = farm.fastOn == true,
+		lock = farm.lockOn == true,
 		range = tonumber(farm.punchRange) or PUNCH_RANGE,
 		gap = tonumber(farm.fireGap) or FIRE_GAP,
 		ring = tonumber(farm.ringId) or RING_ID,
@@ -426,6 +443,11 @@ local function collectReward()
 end
 
 -- ชื่อสไตล์หมัดของแต่ละคน (เกมเก็บไว้ที่ States/<ชื่อ>/PlayerData/Style) ใช้เขียน log ว่าสไตล์ไหนไวเกิน
+-- 289 -> 4:49 ใช้ทั้งตอนแสดงสดและในประวัติแมท
+local function mmss(sec)
+	return string.format("%d:%02d", math.floor(sec) // 60, math.floor(sec) % 60)
+end
+
 local function styleName(name)
 	local pd = workspace.States:FindFirstChild(tostring(name))
 	local st = pd and pd:FindFirstChild("PlayerData")
@@ -435,7 +457,9 @@ end
 
 -- ชกหนึ่งแมท คืน true เมื่อจบแมทจริง (false = ไปไม่ถึงเวที หรือถูกกดหยุดกลางทาง)
 local function runMatch(s)
-	local iWin = (pl.Name == s.winner)
+	-- "none" = ไม่กำหนดผู้ชนะ สองฝ่ายชกกันจริงจนเกมจบ (ไม่มีฝ่ายประคอง ไม่มีฝ่ายปิด)
+	local pick = (s.winner ~= "none") and (s.winner ~= "")
+	local iWin = pick and (pl.Name == s.winner)
 	installPatch()
 	rec.phase = "walk-to-pad"
 	local ring, pad, base = findFreePad(s.ring)
@@ -476,6 +500,7 @@ local function runMatch(s)
 	local oppKD0 = stats[oppIndex].Knockdowns.Value
 	note(string.format("match on, kd base me=%d opp=%d", myKD0, oppKD0))
 	local matchAt = os.clock()
+	rec.runSec, rec.elapsed = 0, mmss(0)
 
 	-- เก็บว่าจบแมทจริงไว้ในตัวแปรของรอบนี้ เพราะ rec.status ลากค่าค้างมาจากแมทก่อนได้
 	local ended = false
@@ -501,6 +526,9 @@ local function runMatch(s)
 		local rateAt, rateMy, rateOpp = nil, nil, nil
 		local giveUntil, giveLogged = 0, false
 		local lastNow
+		-- จังหวะที่วัดจาก stats: หมัดเราลงล่าสุด / เราโดนลดเลือดล่าสุด / พลังอันติอีกฝ่ายรอบก่อน
+		local landedAt, lastLanded, hurtAt, lastHp, lastOppEn, oppUltAt = 0, nil, 0, nil, nil, 0
+		local dodgeRoll = true
 		local threatLive, threatMiss, reactAt = false, false, 0
 		while alive() and farm.farmOn ~= false do
 			installPatch()
@@ -540,12 +568,16 @@ local function runMatch(s)
 					-- Match 1 ended 3-1 and match 3 ended 2-3 (loser won) because the winner was still easing
 					-- at a level score; both sides going light at 2-2 stalled the finish and the loser's light
 					-- gloves kept landing. Only the loser holds back once the quota is met.
+					-- โหมดนัว: 150 วิแรกทั้งคู่วิ่งเบา (ไม่มีใครปิดแมท) พอเกินแล้วใส่หมด
+					local holdBack = s.fast and (os.clock() - matchAt < MIN_MATCH)
 					local easeMul = 0
-					if iWin then
+					if s.fast then
+						easeMul = if holdBack then s.ease else 0
+					elseif iWin then
 						if oppKd < s.loserKd then
 							easeMul = s.ease
 						end
-					elseif myKd >= s.loserKd then
+					elseif pick and myKd >= s.loserKd then
 						easeMul = EASE_DONE
 					end
 					local easing = easeMul > 0
@@ -583,6 +615,18 @@ local function runMatch(s)
 					end
 					-- ช่วงเปิดช่อง: สไตล์ไวๆ ต้องไม่ล็อกอีกตัวจนไม่ได้เหวี่ยงหมัด (จบแมทแล้วเขาไม่ได้ของรางวัล)
 					local giving = now < giveUntil
+					-- จับเวลาแมทนี้สดๆ ไว้โชว์ในเมนู (เขียนเฉพาะตอนที่เลขวินาทีเปลี่ยน)
+					local runSec = math.floor(now - matchAt)
+					if runSec ~= rec.runSec then
+						rec.runSec = runSec
+						rec.elapsed = mmss(runSec)
+					end
+					local rushAll = s.fast and (not holdBack)
+					-- โหมดล็อกผู้ชนะ: ถ้าเราคือฝ่ายที่ต้องแพ้ และเราชนะเขาอยู่ (knockdown เกือบครบ 3)
+					-- ให้หยุดทั้งชกทั้งกัน ยืนให้เขาปิดแมทแทน ไม่งั้นผู้ชนะที่ตั้งไว้แพ้จริง (วัดเคยได้ 2-3)
+					local bail = s.lock and pick and (not iWin) and myKd >= ROUNDS_TO_WIN - 1
+					-- passive = ช่วงที่สคริปต์ไม่ชก ไม่กัน ไม่หลบ (เปิดช่องให้อีกฝ่าย หรือแกล้งแพ้)
+					local passive = giving or bail
 					if lastNow then
 						local spent = now - lastNow
 						if easing then
@@ -592,6 +636,27 @@ local function runMatch(s)
 						end
 					end
 					lastNow = now
+					if lastLanded and myStats.Landed.Value > lastLanded then
+						landedAt = now
+					end
+					lastLanded = myStats.Landed.Value
+					if lastHp and cd.Health.Value < lastHp then
+						hurtAt = now
+					end
+					lastHp = cd.Health.Value
+					local oppEn = ocd and ocd.UltimateEnergy.Value
+					if oppEn then
+						-- อันติ = พลังอีกฝ่ายหายทีละหลักสิบ ใช้แทน attribute ที่ไม่มีจริงบนตัวละคร
+						if lastOppEn and oppEn < lastOppEn - 40 then
+							oppUltAt = now
+						end
+						lastOppEn = oppEn
+					end
+					local ultIn = now - oppUltAt < ULT_BLOCK_DASH
+					local chaining = now - landedAt <= CHAIN_KEEP
+					local tired = (not ultIn) and ocd ~= nil and ocd.Stamina.Value <= STAM_EMPTY
+					-- คนโดนรัวให้ยกการ์ดค้าง (แล้วสวนตอนอีกฝ่ายหมดพลัง) ไม่ต้องสลับไปมาทุก tick
+					local turtle = (now - hurtAt <= HIT_KEEP) and (not tired)
 					local me = hrp.Parent
 					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
 					local swing = (ochar and ochar:GetAttribute("Punching")) ~= nil
@@ -609,10 +674,15 @@ local function runMatch(s)
 						threatLive = true
 						reactAt = now + (if s.human then REACT_MIN + math.random() * (REACT_MAX - REACT_MIN) else 0)
 						threatMiss = (s.human and math.random() < MISS_CHANCE) or false
+						-- สุ่มว่าจะหลบหมัดลูกนี้ เบา 75% หนัก 50% (LocalIsHeavy ของอีกฝ่าย ถ้าเกมไม่ sync
+						-- ค่านี้มาให้ จะติดเป็นโหมดเบา 75% ทุก ลูก = ยังทำงานได้ ไม่ error)
+						dodgeRoll = math.random() < (if (ochar and ochar:GetAttribute('LocalIsHeavy')) == true
+							then DODGE_HEAVY else DODGE_LIGHT)
 					elseif not rawThreat then
 						threatLive = false
 					end
-					local threat = threatLive and (not threatMiss) and now >= reactAt
+					-- ตอนอีกฝ่ายหมดพลังเขาชกไม่ได้ ไม่ต้องรอหลบ (tired รวมไว้ที่นี่ = ได้สวนทันที)
+					local threat = threatLive and (not threatMiss) and now >= reactAt and (not tired)
 					-- ทิศ + หน้าต่างที่เกมขอสำหรับ "หลบเนียน": เขียนไว้บนตัวเราเองตอนหมัดอีกฝ่ายกำลังจะถึง
 					-- เวลาในหน้าต่างนี้เป็นวินาทีเดียวกับ os.clock() (เทสต์แล้ว closeAt อยู่ถัดจาก now ~0.1 วิ)
 					local openAt = me:GetAttribute("IncomingDodgeOpens")
@@ -632,7 +702,8 @@ local function runMatch(s)
 					local inWindow = (type(openAt) == "number") and (type(closeAt) == "number")
 						and now > openAt - DASH_LEAD and now < closeAt
 					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้
-					local wantDash = s.dash and (not giving) and dist <= DASH_RANGE and (inWindow or threat)
+					local wantDash = s.dash and (not passive) and (not ultIn) and dodgeRoll
+						and dist <= DASH_RANGE and (inWindow or threat)
 						and (not occ.Dashing.Value) and (not occ.Punching.Value) and (not occ.Stunned.Value)
 						and cd.Stamina.Value >= DASH_STAM
 						and now - lastDash >= (if s.human then DASH_HUMAN_CD else DASH_CD)
@@ -669,13 +740,15 @@ local function runMatch(s)
 					local canPunch = free and (not occ.Punching.Value)
 					-- No turn-taking: waiting for the other glove to land first roughly halved how many
 					-- punches connected, which is what made a round run long.
-					local gapBase = if iWin then math.min(s.gap, WIN_GAP) elseif easing then s.gap * easeMul else s.gap
+					-- ชกไวสุด (0.12 วิ) เมื่อเป็นผู้ชนะที่ตั้งไว้, กำลังไล่ chain หมัดที่ลง, หรืออีกฝ่ายหมดพลัง
+					local gapBase = if (iWin or chaining or tired or rushAll) then math.min(s.gap, WIN_GAP)
+						elseif easing then s.gap * easeMul else s.gap
 					-- สวนหมัด: ส่งทันทีที่อีกฝ่ายกำลังเหวี่ยงและหน้าต่างสวนของเขายังเปิด ไม่ต้องรอจังหวะ gap
-					local counter = s.counter and (not giving) and swing and canPunch and dist <= s.range
+					local counter = s.counter and (not passive) and swing and canPunch and dist <= s.range
 						and CounterWindow.IsOpen(ochar)
 					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
 					local since = now - lastFire
-					local feint = s.feint and (not giving) and (not easing) and dist <= s.range and occ.Punching.Value
+					local feint = s.feint and (not passive) and (not easing) and dist <= s.range and occ.Punching.Value
 						and (not occ.Stunned.Value) and (not occ.Dashing.Value)
 						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
 					local oppGuarding = (oocc and oocc.Blocking.Value) == true
@@ -684,18 +757,21 @@ local function runMatch(s)
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
 					-- ปิดแมท: อีกฝ่ายทำโควตา knockdown ครบแล้ว (easing จบ) ผู้ชนะต้องสลับ m2 ไม่งั้นเลือดเทา Recovery หมอบทัน
 					-- วัดจริง: หมัดเบา 79 ลูกที่ลง = 0 knockdown ส่วนหมัดหนัก 29 ลูก = 1 knockdown
-					local closing = iWin and (not easing)
-					local heavy = (not easing) and (oppGuarding or (not s.m1) or (s.loserHeavy and not iWin) or volley == 0 or (closing and volley % 2 == 1))
+					local closing = (iWin or rushAll) and (not easing)
+					local heavy = (not easing) and (oppGuarding or (not s.m1) or (pick and s.loserHeavy and not iWin) or volley == 0
+						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
-					local due = dist <= s.range and (not giving) and (not threat) and now >= guardUntil and now >= restUntil
+					local due = dist <= s.range and (not passive) and (not threat) and (not turtle)
+						and now >= guardUntil and now >= restUntil
 						and (feint or (canPunch and now - lastFire >= (if counter then nextGap * 0.5 else nextGap)))
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
+					-- กดตอนเลือดตัวเองเหลือตามที่ตั้ง (ของเดิมดูเลือดอีกฝ่าย = คนโดนรัวไม่ได้กด)
 					local ult = false
 					if s.ult and ocd and canPunch and (not blocking) and dist <= s.range
 						and cd.UltimateEnergy.Value >= ULT_EN and now - lastUlt >= ULT_CD
 						and not me:GetAttribute("PerformingUltimate") then
-						ult = 100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value) <= s.ultHp
+						ult = 100 * cd.Health.Value / math.max(1, cd.MaxHealth.Value) <= s.ultHp
 					end
 					-- กด m2 แล้วต้องส่งคืนปุ่มด้วย ไม่งั้นเกมถือว่ายังกดค้าง (โค้ดเกมเรียก ReleaseHeavyAttackInput)
 					-- อันติบางสไตล์ (Ryu) เป็น 2 จังหวะ กด Q ครั้งเดียวได้แค่ท่าเปิด ต้องซ้ำอีกที
@@ -723,7 +799,7 @@ local function runMatch(s)
 							ultRetryAt = now + 0.35
 							rec.ults = rec.ults + 1
 							note(string.format(
-								"ultimate, opp hp %.0f%%",
+								"ultimate, my hp %.0f%%",
 								100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value)
 							))
 						end
@@ -760,7 +836,7 @@ local function runMatch(s)
 								volleyMax = math.random(VOLLEY_MIN, VOLLEY_MAX)
 								-- ตอนปิดแมท (โควตาอีกฝ่ายครบแล้ว) ไม่พักเลย: วัดจริงผู้ชนะชกแค่ 1.2 หมัด/วิ เพราะพักเป็นชุด
 								-- กินเวลาไป 1 ใน 3 ของแมท 289 วิ
-								if s.human and (not closing) then
+							if s.human and (not closing) and (not chaining) and (not rushAll) then
 									restUntil = now + REST_MIN + math.random() * (REST_MAX - REST_MIN)
 								end
 							end
@@ -769,16 +845,16 @@ local function runMatch(s)
 						-- การ์ดค้างตอนโดนรัว: ยกตอนมีหมัดเขากำลังจะถึง แม้ตอนนั้น animation หมัดเราวิ่งอยู่
 						-- (แบบเดิมบังคับว่าต้องไม่ได้ชก = การ์ดไม่ยกเลย Defended เป็น 0 ทั้งแมท)
 						local lowEn = cd.BlockEnergy.Value < GUARD_EN
-						if s.guard and (not giving) and (not blocking) and (not lowEn) and threat
+						if s.guard and (not passive) and (not blocking) and (not lowEn) and (threat or turtle)
 							and occ.CanBlock.Value and now - lastUnblock >= REBLOCK then
 							sendBlock(true)
 							guardUntil = now + GUARD_HOLD
 							rec.blocks = rec.blocks + 1
-						elseif blocking and threat then
+						elseif blocking and (threat or turtle) then
 							-- เขายังเหวี่ยงไม่หยุด ต่อเวลาค้างการ์ดออกไปอีก
 							guardUntil = now + GUARD_HOLD
-						elseif blocking and ((not s.guard) or lowEn or giving or occ.Stunned.Value
-							or (now >= guardUntil and not threat)) then
+						elseif blocking and ((not s.guard) or lowEn or passive or occ.Stunned.Value
+							or (now >= guardUntil and not threat and not turtle)) then
 							sendBlock(false)
 						end
 					end
@@ -813,6 +889,14 @@ local function runMatch(s)
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		rec.phase = "done"
+		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s",
+			rec.matches, mmss(rec.lastSec), tostring(rec.score),
+			tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
+			tostring(rec.style), tostring(rec.oppStyle)
+		))
+		if #rec.history > 12 then
+			table.remove(rec.history, 1)
+		end
 		note(string.format(
 			"match %d finished in %ds, score %s, reward %s, %s %ss/s vs %s %ss/s, T%s L%s P%s | opp T%s L%s | ease %ss close %ss",
 			rec.matches,

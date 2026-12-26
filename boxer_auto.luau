@@ -104,7 +104,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.14"
+rec.ver = "v1.15"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -762,7 +762,7 @@ local function runMatch(s)
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
-					local due = dist <= s.range and (not passive) and (not threat) and (not turtle)
+					local due = dist <= s.range and (not passive) and (not threat) and (not turtle) and now >= releaseAt
 						and now >= guardUntil and now >= restUntil
 						and (feint or (canPunch and now - lastFire >= (if counter then nextGap * 0.5 else nextGap)))
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่

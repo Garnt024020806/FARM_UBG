@@ -411,11 +411,15 @@ while STATE.alive() do
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}
 	nowText:Set(string.format(
-		"farm %s | boxer %s | แมท %s (%s) | หมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
+		"farm %s | boxer %s | แมท %s (%s) | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
 		if cfg.farmOn then "ON" else "OFF",
 		short(b.ver or "ไม่รัน"),
 		short(b.phase or "-"),
 		short(b.score or b.status or "-"),
+		short(b.style or "-"),
+		tostring(b.myRate or 0),
+		short(b.oppStyle or "-"),
+		tostring(b.oppRate or 0),
 		tostring(b.punches or 0),
 		tostring(b.dashes or 0),
 		tostring(b.pdodges or 0),
@@ -434,7 +438,7 @@ while STATE.alive() do
 	))
 	local lines = {}
 	for _, src in ipairs({
-		{ "boxer", b, { "phase", "status", "score", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards" } },
+		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards" } },
 		{ "quest", q, { "phase", "status", "claims", "cash" } },
 		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
 	}) do

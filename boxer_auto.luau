@@ -20,9 +20,9 @@ local WINNER_NAME = "dog498765320"
 local RING_ID = 1
 local PUNCH_RANGE = 6.5
 local WALK_RANGE = 6.0
-local LOSER_KD = 2
--- ตัวคูณจังหวะช้าตอนผู้ชนะประคองสกอร์ (ค่าเก่า 12 = หนาระหว่างหมัด 0.96 วิ แมทลาก 6.5 นาที)
-local EASE_GAP = 6
+local LOSER_KD = 1
+-- ตัวคูณจังหวะช้าตอนผู้ชนะประคองสกอร์ (12 = ลาก 6.5 นาที, 6 = วัดจริง 478 วิและผู้ชนะที่ตั้งไว้แพ้ 1-3)
+local EASE_GAP = 2
 local EASE_DONE = 14
 local FIRE_GAP = 0.30
 -- จังหวะแบบคน (ปิดได้ผ่านเมนู "ทำจังหวะแบบคน") ค่าเดิม 0.08 = ~10 หมัด/วินาที กับ dash ทุกลูกที่สงสัย
@@ -83,7 +83,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.5"
+rec.ver = "v1.7"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -223,19 +223,53 @@ local function findRing(wantId)
 	return workspace.Rings:GetChildren()[1]
 end
 
-local function walkToPad(ring)
-	local pad = ring:FindFirstChild(PAD_NAME)
-	local base = pad and pad:FindFirstChild("Base")
-	if not base then
-		note("no pad " .. PAD_NAME)
+local function padFree(pad)
+	local ia = pad and pad:FindFirstChild("IsActive")
+	return ia ~= nil and (not ia.Value)
+end
+
+-- คืน (ring, pad, base) ของเบาะที่ยังว่าง คำนวณตอนเดิน ไม่ใช่ตอนโหลดสคริปต์
+-- ของเดิมตายตัวว่าคนชื่อ dog498765320 ใช้ Pad1 เท่านั้น: ถ้าอีกเครื่องใช้ชื่อบัญชีอื่น (ตอนแจกเพื่อน)
+-- หรือมีคนอื่นมายืนก่อน ทั้งสองตัวจะมุ่งไปเบาะเดียวกัน แล้วตัวที่มาทีหลังยืนนิ่งรอทั้งแมท
+-- ลำดับ: เบาะของเรา -> อีกเบาะของเวทีนี้ -> ไล่เวทีอื่น (เบาะของตัวเองก่อนเหมือนกัน)
+local function findFreePad(wantId)
+	local first = findRing(wantId)
+	local others = {}
+	for _, r in workspace.Rings:GetChildren() do
+		if r ~= first then
+			table.insert(others, r)
+		end
+	end
+	for i = 1, #others + 1 do
+		local ring = if i == 1 then first else others[i - 1]
+		if ring then
+			for _, name in ipairs({ PAD_NAME, if PAD_NAME == "Pad1" then "Pad2" else "Pad1" }) do
+				local pad = ring:FindFirstChild(name)
+				local base = pad and pad:FindFirstChild("Base")
+				if base and padFree(pad) then
+					return ring, pad, base
+				end
+			end
+		end
+	end
+	-- ไม่มีเบาะว่างเลย (แมทคนอื่นยังชกอยู่) คืนเบาะของเราที่เวทีเดิม ให้นั่งรอเกมดึงเข้าคิว
+	local pad = first and first:FindFirstChild(PAD_NAME)
+	return first, pad, pad and pad:FindFirstChild("Base")
+end
+
+local function walkToPad(ring, pad, base)
+	if not (ring and pad and base and pad.IsActive) then
+		note("no free pad on any ring")
 		return false
 	end
-	local deadline = os.clock() + 150
+	-- 150 วินาทีนับเฉพาะตอนที่ไม่โดนเกมล็อกตัว (นับแบบเดดไลน์ = คัตซีนยาวกินเวลาหมดก่อน เป็น no-pad ทั้งที่เดินได้)
+	local budget = 150
+	local lockNote = 0
 	local wps, wi
 	-- หลังจบแมทเกมเคยล็อกตัวให้นิ่งสนิท (ป้อน stick แล้วความเร็วเป็น 0) เครื่องที่ติดอยู่จะเดินไป Pad ไม่ถึง
 	-- ถ้า 8 วิที่แล้วไม่ขยับเลย ให้วางตัวลงเหนือเบสของเวทีใหม่ เกมจะดึงเข้าคิวชกต่อเอง
 	local anchor, anchorAt
-	while os.clock() < deadline and alive() and farm.farmOn ~= false do
+	while budget > 0 and alive() and farm.farmOn ~= false do
 		installPatch()
 		if pad.IsActive.Value then
 			return true
@@ -246,6 +280,7 @@ local function walkToPad(ring)
 		end
 		local _, _, hum, hrp = getState()
 		if hum and hrp and cd and cd.CanWalk.Value and not cd.Cutscene.Value then
+			budget -= 0.05
 			if not anchor or (hrp.Position - anchor).Magnitude > 1 then
 				anchor = hrp.Position
 				anchorAt = os.clock()
@@ -283,6 +318,12 @@ local function walkToPad(ring)
 				end
 			end
 		else
+			-- เกมล็อกตัว (คัตซีน/ลุกจากน็อค) ป้อน stick ไปก็ไม่ขยับ ใส่ log ไว้ว่าทำไมยังไม่เดิน
+			if os.clock() - lockNote > 5 then
+				lockNote = os.clock()
+				note(string.format("pad wait: game holds the body (cutscene=%s canwalk=%s)",
+					tostring(cd and cd.Cutscene.Value), tostring(cd and cd.CanWalk.Value)))
+			end
 			MOVE = Vector3.zero
 		end
 		task.wait(0.05)
@@ -382,17 +423,17 @@ local function runMatch(s)
 	local iWin = (pl.Name == s.winner)
 	installPatch()
 	rec.phase = "walk-to-pad"
-	local ring = findRing(s.ring)
+	local ring, pad, base = findFreePad(s.ring)
 	note(string.format(
-		"walking to %s ring %s winner=%s kd=%s range=%s gap=%s",
-		PAD_NAME,
-		tostring(ring:GetAttribute("RingId")),
+		"walking to %s of ring %s winner=%s kd=%s range=%s gap=%s",
+		tostring(pad and pad.Name),
+		tostring(ring and ring:GetAttribute("RingId")),
 		tostring(s.winner),
 		tostring(s.loserKd),
 		tostring(s.range),
 		tostring(s.gap)
 	))
-	if not walkToPad(ring) then
+	if not walkToPad(ring, pad, base) then
 		handsOff()
 		if farm.farmOn == false then
 			rec.status = "farm-off"
@@ -427,6 +468,7 @@ local function runMatch(s)
 		local lastFire = 0
 		local lastDash = 0
 		local lastUlt = 0
+		local ultRetryAt = 0
 		local lastFeint = 0
 		local releaseAt = 0
 		local dodgeVec
@@ -579,7 +621,7 @@ local function runMatch(s)
 					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
 					-- บวกอีกข้อ: ฝ่ายที่ต้องทำ knockdown ให้ครบโควตา ต่อยหนักตั้งแต่ต้น เพราะหมัดเบา
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
-					local heavy = (not easing) and (oppGuarding or (not s.m1) or (s.loserHeavy and not iWin))
+					local heavy = (not easing) and (oppGuarding or (not s.m1) or (s.loserHeavy and not iWin) or volley == 0)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
 					local due = dist <= s.range and (not threat) and now >= guardUntil and now >= restUntil
@@ -592,6 +634,15 @@ local function runMatch(s)
 						ult = 100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value) <= s.ultHp
 					end
 					-- กด m2 แล้วต้องส่งคืนปุ่มด้วย ไม่งั้นเกมถือว่ายังกดค้าง (โค้ดเกมเรียก ReleaseHeavyAttackInput)
+					-- อันติบางสไตล์ (Ryu) เป็น 2 จังหวะ กด Q ครั้งเดียวได้แค่ท่าเปิด ต้องซ้ำอีกที
+					-- กดซ้ำเมื่อยังไม่มีท่าอันติเริ่มเท่านั้น สไตล์อื่นที่ออกตั้งแต่กดแรกจะไม่โดนกดสอง
+					if ultRetryAt > 0 and now >= ultRetryAt then
+						ultRetryAt = 0
+						if (not me:GetAttribute("PerformingUltimate")) and cd.UltimateEnergy.Value >= ULT_EN then
+							tryPunch:Fire({ IsUltimate = true })
+							note("ultimate, second press (2-press style)")
+						end
+					end
 					if releaseAt > 0 and now >= releaseAt then
 						releaseAt = 0
 						pcall(function()
@@ -604,6 +655,7 @@ local function runMatch(s)
 							tryPunch:Fire({ IsUltimate = true })
 							lastUlt = now
 							lastFire = now
+							ultRetryAt = now + 0.35
 							rec.ults = rec.ults + 1
 							note(string.format(
 								"ultimate, opp hp %.0f%%",
@@ -633,11 +685,12 @@ local function runMatch(s)
 							pending = { t = myT, at = now }
 							-- ตั้งจังหวะลูกถัดไปแบบสุ่ม + พักเป็นชุด คนไม่ชกตรงจังหวะ metronome
 							nextGap = if s.human then gapBase * (0.7 + math.random() * 1.1) else gapBase
-							if s.human then
-								volley = volley + 1
-								if volley >= volleyMax then
-									volley = 0
-									volleyMax = math.random(VOLLEY_MIN, VOLLEY_MAX)
+							-- นับชุดหมัดตลอด (ไม่ใช่เฉพาะโหมดคน) ลูกแรกของชุดถัดไปจะได้เป็น m2 เปิดอีก
+							volley = volley + 1
+							if volley >= volleyMax then
+								volley = 0
+								volleyMax = math.random(VOLLEY_MIN, VOLLEY_MAX)
+								if s.human then
 									restUntil = now + REST_MIN + math.random() * (REST_MAX - REST_MIN)
 								end
 							end

@@ -106,21 +106,45 @@ local winnerBox = farmTab:CreateDropdown({
 	end,
 })
 local playerSig = ""
-local function refreshPlayers()
+local playerNames = {}
+local function refreshPlayers(force)
 	local names = {}
 	for _, p in ipairs(players:GetPlayers()) do
 		table.insert(names, p.Name)
 	end
 	table.sort(names)
 	local sig = table.concat(names, ",")
-	if sig == playerSig then
+	if (not force) and sig == playerSig then
 		return
 	end
 	playerSig = sig
+	playerNames = names
 	winnerBox:Refresh(names)
 end
 refreshPlayers()
 winnerBox:Refresh(winnerBox.value)
+
+-- ลูปข้างล่างไล่รีชื่อให้อัตโนมัติทุก 1.5 วิอยู่แล้ว ปุ่มนี้ไว้กดตอน dropdown ว่างหรือชื่อเพื่อนยังไม่มา
+-- และไว้เช็คว่าบัญชีที่ตั้งเป็นผู้ชนะยังอยู่ในแมพจริง (ถ้าหลุดออกไป สกอร์จะไม่มีทางเป็นตามที่ตั้ง)
+farmTab:CreateButton({
+	name = "รีลิสต์ผู้เล่นในแมพ",
+	description = "กดถ้ารายชื่อใน dropdown ผู้ชนะไม่ครบ",
+	callback = function()
+		refreshPlayers(true)
+		local here = false
+		for _, name in ipairs(playerNames) do
+			if name == cfg.winner then
+				here = true
+				break
+			end
+		end
+		local content = table.concat(playerNames, ", "):sub(1, 160)
+		if not here then
+			content = "ผู้ชนะที่ตั้งไว้ (" .. tostring(cfg.winner) .. ") ไม่ได้อยู่ในแมพนี้ | " .. content
+		end
+		window:Notify({ title = "เจอ " .. #playerNames .. " คน", content = content })
+	end,
+})
 
 farmTab:CreateSlider({
 	name = "Knockdown ที่ฝ่ายแพ้ต้องทำ",

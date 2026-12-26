@@ -635,10 +635,11 @@ local function runMatch(s)
 					end
 					-- กด m2 แล้วต้องส่งคืนปุ่มด้วย ไม่งั้นเกมถือว่ายังกดค้าง (โค้ดเกมเรียก ReleaseHeavyAttackInput)
 					-- อันติบางสไตล์ (Ryu) เป็น 2 จังหวะ กด Q ครั้งเดียวได้แค่ท่าเปิด ต้องซ้ำอีกที
-					-- กดซ้ำเมื่อยังไม่มีท่าอันติเริ่มเท่านั้น สไตล์อื่นที่ออกตั้งแต่กดแรกจะไม่โดนกดสอง
+					-- วัดจริง: attribute PerformingUltimate ไม่เคยโผล่ที่ตัวละครเรา เลยใช้พลังเป็นตัวตัดสิน
+					-- ถ้าเกมหักพลังไปแล้วแปลว่ากดแรกติดจริง (สไตล์กดครั้งเดียว) ก็ไม่ต้องกดซ้ำ
 					if ultRetryAt > 0 and now >= ultRetryAt then
 						ultRetryAt = 0
-						if (not me:GetAttribute("PerformingUltimate")) and cd.UltimateEnergy.Value >= ULT_EN then
+						if cd.UltimateEnergy.Value >= ULT_EN then
 							tryPunch:Fire({ IsUltimate = true })
 							note("ultimate, second press (2-press style)")
 						end

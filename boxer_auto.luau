@@ -104,7 +104,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.15"
+rec.ver = "v1.16"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -886,11 +886,13 @@ local function runMatch(s)
 		local got = collectReward()
 		rec.rewards = (rec.rewards or 0) + (if got then 1 else 0)
 		rec.matches = rec.matches + 1
+		-- เลขแมทสำหรับประวัติต้องไม่รีเซ็ตตอน reload (rec.matches รีเซ็ต)
+		rec.done = (rec.done or 0) + 1
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		rec.phase = "done"
 		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s",
-			rec.matches, mmss(rec.lastSec), tostring(rec.score),
+			rec.done, mmss(rec.lastSec), tostring(rec.score),
 			tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.style), tostring(rec.oppStyle)
 		))

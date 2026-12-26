@@ -41,6 +41,11 @@ local CHAIN_KEEP = 1.1
 -- เราเพิ่งโดนลดเลือด = เป็นฝ่ายโดนรัว ให้นั่งยกการ์ดค้างจนกว่าเขาจะหมดพลัง
 local HIT_KEEP = 1.2 -- คนโดนหมัดค้างยกการ์ดไม่ชกกลับนานแค่นี้
 local STAM_EMPTY = 12 -- พลังอีกฝ่ายต่ำกว่านี้ถือว่าหมดสภาพ เป็นจังหวะสวนของเรา
+local STAM_BACK = 15 -- พลังเราเหลือเท่านี้ = หมดแรง ถอยออกจากวงไปพัก (หมัดหนึ่งกินพลังราว 5)
+local STAM_READY = 85 -- ฟื้นถึงเท่านี้ค่อยกลับเข้าไปชกต่อ
+local BACK_DIST = 9 -- ถอยให้ห่างขนาดนี้ (เกินระยะหมัดอยู่แล้ว เบาะห่างกัน 25 เวทีกว้าง 30 ไม่หลุดขอบ)
+local WEARY_MIN = 2.5 -- พักอย่างน้อยแค่นี้ ไม่งั้นจะหายไปแวบเดียวไม่เป็นการถอยจริง
+local WEARY_MAX = 8 -- พักนานสุดแค่นี้ กันยืนเฉยทั้งแมทถ้าพลังไม่ฟื้นจริง
 local M2_CHANCE = 0.25 -- โอกาสสลับหมัดหนักแบบสุ่ม (รวมถึงตอน chain m1 ก็ได้ด้วย)
 -- โหมดนัววัดจริง: เกมรับหมัดได้สูงสุดราว 1.7 ลูก/วินาที เราทำได้เฉลี่ยราว 1.2 ลูก/วินาที
 -- ส่วนที่เสียเวลาจริงคือคนโดนหมัดแล้วยกการ์ดค้าง 1.2 วินาทีไม่ชกกลับ โหมดนัวจึงลดเหลือ 0.5
@@ -106,7 +111,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.19"
+rec.ver = "v1.20"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -470,6 +475,7 @@ local function settings()
 		fast = farm.fastOn == true,
 		lock = farm.lockOn == true,
 		solo = farm.solo == true,
+		retreat = farm.retreatOn == true,
 		range = tonumber(farm.punchRange) or PUNCH_RANGE,
 		gap = tonumber(farm.fireGap) or FIRE_GAP,
 		ring = tonumber(farm.ringId) or RING_ID,
@@ -652,6 +658,7 @@ local function runMatch(s)
 		local nextGap = s.gap
 		local volley, volleyMax = 0, VOLLEY_MIN
 		local restUntil = 0
+		local weary, wearyAt = false, 0
 		-- ตรวจจับความไวสไตล์หมัด (Thrown/วินาที) + ช่วงที่ปล่อยให้อีกฝ่ายได้ชก
 		local rateAt, rateMy, rateOpp = nil, nil, nil
 		local giveUntil, giveLogged = 0, false
@@ -785,6 +792,15 @@ local function runMatch(s)
 					local ultIn = now - oppUltAt < ULT_BLOCK_DASH
 					local chaining = now - landedAt <= CHAIN_KEEP
 					local tired = (not ultIn) and ocd ~= nil and ocd.Stamina.Value <= STAM_EMPTY
+					-- เดินเข้าเดินออกแบบคนชกจริง: รัวหมัดจนพลังเราเกือบหมดแล้วถอยให้พ้นระยะ
+					-- เกมเริ่มฟื้นพลังตอนหยุดชก (หมัดที่โดนบล็อกยังรีเซ็ตการฟื้น) ฟื้นพอแล้วค่อยเดินกลับ
+					-- โหมดนัวข้ามไป เพราะเป้าหมายโหมดนั้นคือปิดแมทให้ไวที่สุด
+					if s.retreat and (not rushAll) and (not weary) and cd.Stamina.Value <= STAM_BACK then
+						weary, wearyAt = true, now
+						note(string.format("stamina %.0f, backing off to recover", cd.Stamina.Value))
+					elseif weary and now - wearyAt >= WEARY_MIN and (cd.Stamina.Value >= STAM_READY or now - wearyAt >= WEARY_MAX) then
+						weary = false
+					end
 					-- คนโดนรัวให้ยกการ์ดค้าง (แล้วสวนตอนอีกฝ่ายหมดพลัง) ไม่ต้องสลับไปมาทุก tick
 					local turtle = (now - hurtAt <= (if rushAll then TURTLE_RUSH else HIT_KEEP)) and (not tired)
 					local me = hrp.Parent
@@ -858,8 +874,13 @@ local function runMatch(s)
 					if now < dodgeUntil and dodgeVec then
 						MOVE = dodgeVec
 					elseif cd.CanWalk.Value and not cd.Cutscene.Value and dist > 0.05 then
-						-- Keep the pocket: step back in when pushed out of reach, hold ground inside it.
-						MOVE = if dist > WALK_RANGE then stickAlong(toOpp.Unit) else Vector3.zero
+						if weary then
+							-- ถอยเฉียงออก (เดินหลังล้วนช้ากว่าเลยโดนตามมาทัน) พอได้ระยะแล้วหยุดยืนรอพลังฟื้น
+							MOVE = if dist < BACK_DIST then stickAlong((-toOpp.Unit + Vector3.yAxis:Cross(toOpp.Unit) * side).Unit) else Vector3.zero
+						else
+							-- Keep the pocket: step back in when pushed out of reach, hold ground inside it.
+							MOVE = if dist > WALK_RANGE then stickAlong(toOpp.Unit) else Vector3.zero
+						end
 					else
 						MOVE = Vector3.zero
 					end
@@ -892,13 +913,13 @@ local function runMatch(s)
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
-					local due = dist <= s.range and (not passive) and (not threat) and (not turtle) and now >= releaseAt
+					local due = dist <= s.range and (not weary) and (not passive) and (not threat) and (not turtle) and now >= releaseAt
 						and now >= guardUntil and now >= restUntil
 						and (feint or (canPunch and now - lastFire >= (if counter then nextGap * 0.5 else nextGap)))
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
 					-- กดตอนเลือดตัวเองเหลือตามที่ตั้ง (ของเดิมดูเลือดอีกฝ่าย = คนโดนรัวไม่ได้กด)
 					local ult = false
-					if s.ult and ocd and canPunch and (not blocking) and dist <= s.range
+					if s.ult and ocd and canPunch and (not weary) and (not blocking) and dist <= s.range
 						and cd.UltimateEnergy.Value >= ULT_EN and now - lastUlt >= ULT_CD
 						and not me:GetAttribute("PerformingUltimate") then
 						ult = 100 * cd.Health.Value / math.max(1, cd.MaxHealth.Value) <= s.ultHp

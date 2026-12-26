@@ -27,6 +27,7 @@ local DEFAULTS = {
 	fastOn = false,
 	lockOn = false,
 	solo = false,
+	retreatOn = true,
 	punchRange = 6.5,
 	fireGap = 0.30,
 	ringId = 1,
@@ -159,6 +160,15 @@ farmTab:CreateToggle({
 	value = cfg.solo,
 	callback = function(on)
 		cfg.solo = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "หมดแรงแล้วถอยพัก (เดินเข้าเดินออก)",
+	description = "ต่อยจนพลังเราเหลือต่ำกว่า 15 จะหยุดชกแล้วถอยเฉียงออกให้ห่าง 9 ยืนรอพัก วัดจริงพลังฟื้นจาก 10 กลับเป็น 100 ในราว 2 วิ เลยบังคับพักขั้นต่ำ 2.5 วิ (สูงสุด 8 วิต่อรอบ) แล้วเดินกลับเข้าไปชกใหม่ | โหมดนัวจะข้ามพฤติกรรมนี้ เพราะเน้นปิดแมทไว",
+	flag = "RetreatOn",
+	value = cfg.retreatOn,
+	callback = function(on)
+		cfg.retreatOn = on
 	end,
 })
 farmTab:CreateSlider({

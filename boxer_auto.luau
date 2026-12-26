@@ -39,9 +39,12 @@ local ULT_BLOCK_DASH = 2.0 -- หลังอีกฝ่ายใช้พล�
 -- หมัดเราเพิ่งลง = ยังไล่ต่อยต่อ (chain) ไม่ต้องพัก ไม่ต้องรอจังหวะ
 local CHAIN_KEEP = 1.1
 -- เราเพิ่งโดนลดเลือด = เป็นฝ่ายโดนรัว ให้นั่งยกการ์ดค้างจนกว่าเขาจะหมดพลัง
-local HIT_KEEP = 1.2
+local HIT_KEEP = 1.2 -- คนโดนหมัดค้างยกการ์ดไม่ชกกลับนานแค่นี้
 local STAM_EMPTY = 12 -- พลังอีกฝ่ายต่ำกว่านี้ถือว่าหมดสภาพ เป็นจังหวะสวนของเรา
-local M2_CHANCE = 0.25 -- โอกาสสลับหมัดหนักแบบสุ่ม (รวมถึงกลางชุดหมัดเบา)
+local M2_CHANCE = 0.25 -- โอกาสสลับหมัดหนักแบบสุ่ม (รวมถึงตอน chain m1 ก็ได้ด้วย)
+-- โหมดนัววัดจริง: เกมรับหมัดได้สูงสุดราว 1.7 ลูก/วินาที เราทำได้เฉลี่ยราว 1.2 ลูก/วินาที
+-- ส่วนที่เสียเวลาจริงคือคนโดนหมัดแล้วยกการ์ดค้าง 1.2 วินาทีไม่ชกกลับ โหมดนัวจึงลดเหลือ 0.5
+local TURTLE_RUSH = 0.5 -- คนที่โดนต่อยจะค้างการ์ดแค่เท่านี้ตอนโหมดนัว (โหมดปกติใช้ HIT_KEEP)
 -- โหมดนัวจบไว: ไม่ตั้งฝ่ายประคอง/ฝ่ายปิด ไล่ชกกันจริง แต่ช่วงแรกยังชกเบาๆ กันแมทจบก่อนกำหนด
 local MIN_MATCH = 150 -- ต่ำสุดที่ยอมให้จบ (วิ) เร็วกว่านี้ไม่ดูเป็นคน
 -- ล็อกผู้ชนะ 100%: ฝ่ายที่ตั้งให้แพ้ เลิกชกเลิกกันทันทีที่ทำ knockdown เกือบครบ 3 เกมจะได้ปิดที่ 3-2
@@ -79,7 +82,7 @@ local FEINT_AFTER = 0.07 -- หลังปล่อยหมัดเบาแ�
 local FEINT_BY = 0.2 -- เกินนี้ถือว่าหมัดเบาจบแล้ว ไม่ใช่หมัดหลอก
 local FEINT_CD = 1.5 -- เว้นระยะระหว่างหมัดหลอก
 local DASH_RANGE = 9 -- ไกลกว่านี้ถือว่าเขาชกไม่ถึงเรา ไม่ต้องเสียพลังหลบ
-local REWARD_WAIT = 18 -- รอดูกล่องรางวัลที่เกมสุ่มให้หลังจบแมท
+local REWARD_WAIT = 10 -- รอดูกล่องหลังจบแมทแค่นี้ (กล่องจริงมักมาช้ากว่านี้ collectReward นับต่อให้)
 
 local isP1 = (pl.Name == "dog498765320")
 local myIndex = if isP1 then "Player1" else "Player2"
@@ -104,7 +107,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.16"
+rec.ver = "v1.18"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -398,48 +401,87 @@ local function settings()
 	}
 end
 
--- กล่องรางวัลหลังจบแมท = PlayerGui.Common.Crate (/frame สำเร็จรูปที่เกมเปิดเองตอนมีของให้)
--- เกมจะสุ่มให้เฉพาะแมทที่ชกเข้าเงื่อนไข (ต่อยรัว ยกการ์ดกันหมัด หลบหมัด อันติ สวนหมัด)
--- ถ้าจบแมทแบบยืนเฉยๆ จะไม่มีกล่องโผล่มาเลย ลองกับ script เดิม 11 รอบที่จบแมท = ไม่เด้งสักครั้ง
--- หน้าที่ตรงนี้คือ อยู่รอให้กล่องโผล่และจ่ายของเสร็จ แล้วค่อยไปแมทใหม่ ไม่งั้นกล่องจะหลุด
--- ปุ่มข้ามเป็น BindableEvent ชื่อ Skip.SkipCrate (กดข้ามอนิเมชั่นให้จบไว)
+-- กล่องรางวัลหลังจบแมท: วัดจริงแล้วว่าเกมไม่เคยตั้ง Common.Crate.Visible = true เลย
+-- CreateCrateEffect จะ clone ทั้งเฟรมไปเป็น ScreenGui ชื่อ MatchResultsCrate/QuestMenuCrate แทน
+-- script เดิมนับได้ 0 เสมอ ทั้งที่เกมจ่ายของจริง (เห็นใน traffic: CreateCrateEffect, Emotes, Seahorse, 1)
+-- จึงนับจากตอนที่เกมเรียก CreateCrateEffect จริง (hook ครั้งเดียว อยู่ต่อข้าม reload ไม่ hook ซ้ำ)
+-- payload ที่เห็นจริง = [1]ชื่อ effect [2]กล่อง [3]ของที่ได้ [4]จำนวน [5]รายชื่อที่สุ่มได้
+-- HOOK_V = รูปร่างของ hook; ขยับเมื่อบังคับให้เครื่องที่ hook รูปเก่าค้างอยู่ติดใหม่ (ชั้นเก่าแค่นับในตารางที่ไม่มีใครอ่านแล้ว)
+local HOOK_V = 2
+local function crateHook()
+	local ok, eh = pcall(function()
+		return require(game.ReplicatedStorage:WaitForChild("Modules"):WaitForChild("EffectHelper"))
+	end)
+	if (not ok) or type(eh) ~= "table" or type(eh.CreateCrateEffect) ~= "function" then
+		return nil
+	end
+	local h = store.crate
+	if h and h.v == HOOK_V and h.fn == eh.CreateCrateEffect then
+		return h -- ยังติดอยู่ (ไม่ hook ซ้ำทับตัวเอง)
+	end
+	h = {v = HOOK_V, n = 0, prize = "-", log = {}}
+	local orig = eh.CreateCrateEffect
+	h.fn = function(a1, ...)
+		h.n = h.n + 1
+		local box, item = a1 and a1[2], a1 and a1[3]
+		if type(item) == "table" then
+			item = item.DisplayName or "หลายชิ้น"
+		end
+		h.prize = tostring(box or "?") .. ": " .. tostring(item)
+		-- วัดจริง: กล่องมาตอนหน้า MatchResults เปิด (ราว +59 วิหลังกดจบแมท) ไม่ใช่ตอนแมทจบ
+		-- จึงจับเวลาไว้ด้วยว่าช้ากี่วินาที จะได้ไม่ต้องนั่งรอทั้งที่ไม่มีอะไรเกิด
+		h.after = math.floor(os.clock() - (store.endAt or os.clock()))
+		table.insert(h.log, h.n .. " +" .. h.after .. "s " .. h.prize)
+		if #h.log > 8 then
+			table.remove(h.log, 1)
+		end
+		return orig(a1, ...)
+	end
+	eh.CreateCrateEffect = h.fn
+	store.crate = h
+	store.credited = 0 -- hook เริ่มนับใหม่ ตัวนับที่บันทึกไว้ก็ต้องเริ่มใหม่ด้วย
+	return h
+end
+
 local function collectReward()
+	local hook = crateHook()
 	local pg = pl:FindFirstChildOfClass("PlayerGui")
 	local common = pg and pg:FindFirstChild("Common")
 	local crate = common and common:FindFirstChild("Crate")
-	if not crate then
+	if (not hook) and not crate then
 		note("no crate frame in this client")
 		return false
 	end
 	local start = os.clock()
-	local saw = false
-	local skipped = false
+	store.endAt = start -- จุดอ้างอิงของ h.after = วินาทีที่แมทจบ
+	-- shortcut: กล่องที่มาหลังหน้าต่างรอปิดจะถูกนับใน collectReward ครั้งถัดไป
+	-- ของที่นับได้จึงอาจไปโผล่ในประวัติของแมทถัดไป 1 แมท (เวลาจริงดูใน store.crate.log)
+	local seen = (hook and store.credited) or 0
+	local got = false
 	while os.clock() - start < REWARD_WAIT and alive() do
-		local gone = os.clock() - start
-		if crate.Visible then
-			if not saw then
-				saw = true
-				note("reward crate rolled")
-			end
-			if (not skipped) and gone > 2 then
-				skipped = true
-				pcall(function()
-					local skip = crate:FindFirstChild("Skip")
-					local ev = skip and skip:FindFirstChild("SkipCrate")
-					if ev then
-						ev:Fire()
-					end
-				end)
-			end
-		elseif saw and gone > 4 then
-			break
-		elseif (not saw) and gone > 12 then
-			note("no reward crate this match (fight conditions not met?)")
+		-- สัญญาณหลัก = hook, เผื่อกรณี hook เดิมไม่ติดก็ดู Visible ของเฟรม template ต่อ
+		if (not got) and ((hook and (hook.n > seen)) or (crate and crate.Visible)) then
+			got = true
+			rec.prize = (hook and hook.prize) or "?"
+			store.credited = (hook and hook.n) or 0
+			note("reward crate rolled: " .. tostring(rec.prize) .. " (+" .. tostring(hook and hook.after) .. "s)")
+			-- ปุ่มข้ามอยู่บนเฟรมที่ clone ไป ไม่ใช่เฟรม template (ยิงตัวเดิมแล้วเงียบมาตลอด)
+			pcall(function()
+				local c = common and common:FindFirstChild("CrateRemove") or crate
+				local skip = c and c:FindFirstChild("Skip")
+				local ev = skip and skip:FindFirstChild("SkipCrate")
+				if ev then
+					ev:Fire(true)
+				end
+			end)
 			break
 		end
 		task.wait(0.2)
 	end
-	return saw
+	if not got then
+		rec.prize = "none"
+	end
+	return got
 end
 
 -- ชื่อสไตล์หมัดของแต่ละคน (เกมเก็บไว้ที่ States/<ชื่อ>/PlayerData/Style) ใช้เขียน log ว่าสไตล์ไหนไวเกิน
@@ -656,7 +698,7 @@ local function runMatch(s)
 					local chaining = now - landedAt <= CHAIN_KEEP
 					local tired = (not ultIn) and ocd ~= nil and ocd.Stamina.Value <= STAM_EMPTY
 					-- คนโดนรัวให้ยกการ์ดค้าง (แล้วสวนตอนอีกฝ่ายหมดพลัง) ไม่ต้องสลับไปมาทุก tick
-					local turtle = (now - hurtAt <= HIT_KEEP) and (not tired)
+					local turtle = (now - hurtAt <= (if rushAll then TURTLE_RUSH else HIT_KEEP)) and (not tired)
 					local me = hrp.Parent
 					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
 					local swing = (ochar and ochar:GetAttribute("Punching")) ~= nil
@@ -885,26 +927,28 @@ local function runMatch(s)
 		rec.phase = "reward"
 		local got = collectReward()
 		rec.rewards = (rec.rewards or 0) + (if got then 1 else 0)
+		rec.prizes = (rec.prizes or 0) + (if got then 1 else 0)
 		rec.matches = rec.matches + 1
 		-- เลขแมทสำหรับประวัติต้องไม่รีเซ็ตตอน reload (rec.matches รีเซ็ต)
 		rec.done = (rec.done or 0) + 1
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		rec.phase = "done"
-		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s",
+		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s | %s",
 			rec.done, mmss(rec.lastSec), tostring(rec.score),
 			tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
-			tostring(rec.style), tostring(rec.oppStyle)
+			tostring(rec.style), tostring(rec.oppStyle), tostring(rec.prize)
 		))
 		if #rec.history > 12 then
 			table.remove(rec.history, 1)
 		end
 		note(string.format(
-			"match %d finished in %ds, score %s, reward %s, %s %ss/s vs %s %ss/s, T%s L%s P%s | opp T%s L%s | ease %ss close %ss",
+			"match %d finished in %ds, score %s, reward %s (%s), %s %ss/s vs %s %ss/s, T%s L%s P%s | opp T%s L%s | ease %ss close %ss",
 			rec.matches,
 			rec.lastSec,
 			tostring(rec.score),
 			if got then "rolled" else "none",
+			tostring(rec.prize),
 			tostring(rec.style), tostring(rec.myRate), tostring(rec.oppStyle), tostring(rec.oppRate),
 			tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw), tostring(rec.oppThrown), tostring(rec.oppLanded),
 			tostring(rec.easeSec), tostring(rec.closeSec)
@@ -914,6 +958,9 @@ local function runMatch(s)
 	rec.phase = "done"
 	return false
 end
+
+-- ติด hook ก่อนเข้าวงหลัก ไม่งั้นกล่องที่โผล่ระหว่างรอคิวหรือระหว่างชกแมทถัดไปจะหลุดการนับ
+crateHook()
 
 -- วงหลัก: Start Farm ปิด = หยุดทันทีพร้อมคืนการควบคุม, จบแมทแล้วดู Requeue ว่าจะขึ้นชกแมทใหม่ไหม
 local armed = true

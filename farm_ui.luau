@@ -243,7 +243,7 @@ farmTab:CreateSlider({
 	end,
 })
 
--- ของที่ทำได้ตอนชก (เกมให้รางวัลสุ่มตอนจบแมทเฉพาะแมทที่ชกเข้าเงื่อนไขพวกนี้)
+-- ของที่ทำได้ตอนชก (เกมสุ่มกล่องรางวัลให้หลังจบแมท script นับให้ในแท็บ Status)
 farmTab:CreateSection({ name = "ระหว่างชก (ปิดแล้วมีผลทันที)" })
 farmTab:CreateToggle({
 	name = "M1 รัว",
@@ -466,7 +466,7 @@ while STATE.alive() do
 	))
 	local lines = {}
 	for _, src in ipairs({
-		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards" } },
+		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "prize" } },
 		{ "quest", q, { "phase", "status", "claims", "cash" } },
 		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
 	}) do

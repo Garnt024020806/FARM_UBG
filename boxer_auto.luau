@@ -83,10 +83,9 @@ local FEINT_BY = 0.2 -- เกินนี้ถือว่าหมัดเ�
 local FEINT_CD = 1.5 -- เว้นระยะระหว่างหมัดหลอก
 local DASH_RANGE = 9 -- ไกลกว่านี้ถือว่าเขาชกไม่ถึงเรา ไม่ต้องเสียพลังหลบ
 local REWARD_WAIT = 10 -- รอดูกล่องหลังจบแมทแค่นี้ (กล่องจริงมักมาช้ากว่านี้ collectReward นับต่อให้)
+local SOLO_WAIT = 180 -- โหมดชกกับคนอื่น: รอให้มีคนขึ้นเวทีเดียวกันนานแค่นี้
 
 local isP1 = (pl.Name == "dog498765320")
-local myIndex = if isP1 then "Player1" else "Player2"
-local oppIndex = if isP1 then "Player2" else "Player1"
 local PAD_NAME = if isP1 then "Pad1" else "Pad2"
 
 local PathfindingService = game:GetService("PathfindingService")
@@ -107,7 +106,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.18"
+rec.ver = "v1.19"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -253,16 +252,90 @@ local function padFree(pad)
 	return ia ~= nil and (not ia.Value)
 end
 
+-- เบาะบอกว่าใครยืนอยู่ผ่าน TextLabel ใน Part ชื่อ Name (ขึ้น EMPTY = ยังไม่มีใคร) ใช้หาเวทีที่มีคนรอชก
+local function padUser(pad)
+	local nm = pad and pad:FindFirstChild("Name")
+	local lbl = nm and nm:FindFirstChildWhichIsA("TextLabel", true)
+	local t = (lbl and lbl.Text) or ""
+	if t == "" or t == "EMPTY" then
+		return nil
+	end
+	return t
+end
+
+-- ช่อง Player1/Player2 ใน RingStats ไม่ได้ผูกกับชื่อบัญชีหรือเบาะ (เดิมเดาจากชื่อ dog/IOS อย่างเดียว)
+-- CurrentRingStats ของเราคือช่องของเรา อีกช่องที่เหลือคือของอีกฝ่าย ใช้ได้กับทุกคนในเซิฟ
+local function oppStatsOf(crs)
+	local parent = crs and crs.Parent
+	if not parent then
+		return nil
+	end
+	for _, s in ipairs(parent:GetChildren()) do
+		if s ~= crs and s:FindFirstChild("Knockdowns") then
+			return s
+		end
+	end
+	return nil
+end
+
+-- มีเวทีอื่นที่คนยืนรออยู่ (เบาะหนึ่งว่าง อีกเบาะมีชื่อคนอื่น) = ควรย้ายไปหาเขาแทนที่จะยืนรอฟรี
+-- ข้ามเวทีที่ตัวเองยืนอยู่ ไม่งั้นจะออกมาเลือกซ้ำที่เดิมทุก 5 วิตอนกำลังรอเกมจับคู่
+local function someoneWaiting(exceptRing)
+	for _, ring in ipairs(workspace.Rings:GetChildren()) do
+		if ring ~= exceptRing then
+			local a, b = ring:FindFirstChild("Pad1"), ring:FindFirstChild("Pad2")
+			if a and b then
+				for _, pair in ipairs({ { a, b }, { b, a } }) do
+					local who = padUser(pair[2])
+					if padFree(pair[1]) and who and who ~= pl.Name then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- คนอื่นในเซิฟจะไม่ถูกจับคู่ถ้าเมนูเกมปิด PvP ไว้ สลับให้เฉพาะตอนโหมดชกกับคนอื่น
+local function ensurePvP()
+	local cd = getState()
+	local off = cd and cd:FindFirstChild("PvPOff")
+	if off and off.Value then
+		pcall(function()
+			game.ReplicatedStorage.RemoteEvents.SwitchPvP:Fire()
+		end)
+		note("PvP was off, switched it on")
+	end
+end
+
 -- คืน (ring, pad, base) ของเบาะที่ยังว่าง คำนวณตอนเดิน ไม่ใช่ตอนโหลดสคริปต์
 -- ของเดิมตายตัวว่าคนชื่อ dog498765320 ใช้ Pad1 เท่านั้น: ถ้าอีกเครื่องใช้ชื่อบัญชีอื่น (ตอนแจกเพื่อน)
 -- หรือมีคนอื่นมายืนก่อน ทั้งสองตัวจะมุ่งไปเบาะเดียวกัน แล้วตัวที่มาทีหลังยืนนิ่งรอทั้งแมท
 -- ลำดับ: เบาะของเรา -> อีกเบาะของเวทีนี้ -> ไล่เวทีอื่น (เบาะของตัวเองก่อนเหมือนกัน)
-local function findFreePad(wantId)
+local function findFreePad(wantId, solo)
 	local first = findRing(wantId)
 	local others = {}
 	for _, r in workspace.Rings:GetChildren() do
 		if r ~= first then
 			table.insert(others, r)
+		end
+	end
+	if solo then
+		-- ไปเวทีที่มีคนยืนอยู่เบาะตรงข้ามก่อน (เกมจับคู่คนที่อยู่ในเวทีเดียวกัน)
+		for k = 1, #others + 1 do
+			local ring = if k == 1 then first else others[k - 1]
+			if ring then
+				for _, name in ipairs({ "Pad1", "Pad2" }) do
+					local pad = ring:FindFirstChild(name)
+					local other = ring:FindFirstChild(if name == "Pad1" then "Pad2" else "Pad1")
+					local who = padUser(other)
+					local base = pad and pad:FindFirstChild("Base")
+					if base and padFree(pad) and who and who ~= pl.Name then
+						return ring, pad, base
+					end
+				end
+			end
 		end
 	end
 	for i = 1, #others + 1 do
@@ -356,12 +429,20 @@ local function walkToPad(ring, pad, base)
 	return pad.IsActive.Value
 end
 
-local function waitMatch()
-	local deadline = os.clock() + 60
+local function waitMatch(solo, myRing)
+	local deadline = os.clock() + (if solo then SOLO_WAIT else 60)
+	local recheck = 0
 	while os.clock() < deadline and alive() and farm.farmOn ~= false do
 		local cd = getState()
 		if cd and cd.Opponent.Value and cd.CurrentRingStats.Value then
-			return cd.CurrentRingStats.Value.Parent
+			return cd.CurrentRingStats.Value -- คืนช่อง stats ของเรา (อีกช่องคือของอีกฝ่าย)
+		end
+		-- คนอื่นอาจขึ้นมาเบาะตรงข้ามตอนเราเพิ่งเดินถึง: ตรวจเป็นระยะแล้วไปเลือกเวทีใหม่
+		if solo and os.clock() >= recheck then
+			recheck = os.clock() + 5
+			if someoneWaiting(myRing) then
+				return nil
+			end
 		end
 		task.wait(0.2)
 	end
@@ -388,6 +469,7 @@ local function settings()
 		human = farm.humanOn ~= false,
 		fast = farm.fastOn == true,
 		lock = farm.lockOn == true,
+		solo = farm.solo == true,
 		range = tonumber(farm.punchRange) or PUNCH_RANGE,
 		gap = tonumber(farm.fireGap) or FIRE_GAP,
 		ring = tonumber(farm.ringId) or RING_ID,
@@ -500,19 +582,24 @@ end
 -- ชกหนึ่งแมท คืน true เมื่อจบแมทจริง (false = ไปไม่ถึงเวที หรือถูกกดหยุดกลางทาง)
 local function runMatch(s)
 	-- "none" = ไม่กำหนดผู้ชนะ สองฝ่ายชกกันจริงจนเกมจบ (ไม่มีฝ่ายประคอง ไม่มีฝ่ายปิด)
-	local pick = (s.winner ~= "none") and (s.winner ~= "")
+	-- โหมดชกกับคนอื่นในเซิฟ: ไม่มีฝ่ายประคอง ฝ่ายปิด (อีกคนไม่ใช่คู่ซ้อมของเรา) ชกจริงจนเกมจบ
+	local pick = (s.winner ~= "none") and (s.winner ~= "") and (not s.solo)
 	local iWin = pick and (pl.Name == s.winner)
 	installPatch()
+	if s.solo then
+		ensurePvP()
+	end
 	rec.phase = "walk-to-pad"
-	local ring, pad, base = findFreePad(s.ring)
+	local ring, pad, base = findFreePad(s.ring, s.solo)
 	note(string.format(
-		"walking to %s of ring %s winner=%s kd=%s range=%s gap=%s",
+		"walking to %s of ring %s winner=%s kd=%s range=%s gap=%s solo=%s",
 		tostring(pad and pad.Name),
 		tostring(ring and ring:GetAttribute("RingId")),
 		tostring(s.winner),
 		tostring(s.loserKd),
 		tostring(s.range),
-		tostring(s.gap)
+		tostring(s.gap),
+		tostring(s.solo)
 	))
 	if not walkToPad(ring, pad, base) then
 		handsOff()
@@ -526,8 +613,8 @@ local function runMatch(s)
 	end
 	rec.phase = "waiting-match"
 	MOVE = Vector3.zero
-	local stats = waitMatch()
-	if not stats then
+	local crs = waitMatch(s.solo, ring)
+	if not crs then
 		handsOff()
 		if farm.farmOn == false then
 			rec.status = "farm-off"
@@ -538,8 +625,9 @@ local function runMatch(s)
 		return false
 	end
 	rec.phase = "fight"
-	local myKD0 = stats[myIndex].Knockdowns.Value
-	local oppKD0 = stats[oppIndex].Knockdowns.Value
+	local myKD0 = crs.Knockdowns.Value
+	local oppStats0 = oppStatsOf(crs)
+	local oppKD0 = (oppStats0 and oppStats0.Knockdowns.Value) or 0
 	note(string.format("match on, kd base me=%d opp=%d", myKD0, oppKD0))
 	local matchAt = os.clock()
 	rec.runSec, rec.elapsed = 0, mmss(0)
@@ -584,8 +672,7 @@ local function runMatch(s)
 					note("match ended")
 					break
 				end
-				local myStats = crs.Parent:FindFirstChild(myIndex)
-				local oppStats = crs.Parent:FindFirstChild(oppIndex)
+				local myStats, oppStats = crs, oppStatsOf(crs)
 				if myStats and oppStats then
 					local myT = myStats.Thrown.Value
 					if pending then
@@ -638,8 +725,9 @@ local function runMatch(s)
 							rec.oppThrown, rec.oppLanded = oppStats.Thrown.Value, oppStats.Landed.Value
 							rec.style = styleName(pl.Name)
 							rec.oppStyle = styleName(ochar.Name)
+							rec.opp = ochar.Name -- ในเซิฟ public คู่ชกเปลี่ยนทุกแมท เลยเก็บชื่อไว้ด้วย
 							-- ต้อง myRate >= 1.0 ก่อน: ถ้าเราเองก็ชกช้าๆ (0.5/s) ตัวเลขที่ต่างกันคือเสียงรบกวนของหน้าต่างสั้น ไม่ใช่ล็อกอีกฝ่าย
-							if myRate >= 1.0 and oppRate < myRate * GIVE_FRAC then
+							if (not s.solo) and myRate >= 1.0 and oppRate < myRate * GIVE_FRAC then
 								giveUntil = now + GIVE
 								if not giveLogged then
 									giveLogged = true

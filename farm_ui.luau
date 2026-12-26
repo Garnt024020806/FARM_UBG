@@ -26,6 +26,7 @@ local DEFAULTS = {
 	humanOn = true,
 	fastOn = false,
 	lockOn = false,
+	solo = false,
 	punchRange = 6.5,
 	fireGap = 0.30,
 	ringId = 1,
@@ -151,6 +152,15 @@ farmTab:CreateButton({
 	end,
 })
 
+farmTab:CreateToggle({
+	name = "ชกกับคนอื่นในเซิฟ (ไม่ต้องจับคู่)",
+	description = "เดินไปยืนเบาะตรงข้ามคนที่ขึ้นมาบนเวทีก่อน แล้วชกกันจริงจนเกมจบ | ไม่ฟังเมนูผู้ชนะ/Knockdown ที่ตั้งไว้ (อีกฝ่ายไม่ใช่คู่ซ้อม) | รอคนขึ้นเวที 180 วิ | เปิด PvP ให้เองถ้าเมนูเกมปิดไว้ | ตั้งแค่อีกเครื่องก็พอ",
+	flag = "Solo",
+	value = cfg.solo,
+	callback = function(on)
+		cfg.solo = on
+	end,
+})
 farmTab:CreateSlider({
 	name = "Knockdown ที่ฝ่ายแพ้ต้องทำ",
 	description = "ฝ่ายแพ้ต้องต่อยให้ลงเท่านี้ก่อน (สกอร์จะจบ 3-เลขนี้) ช่วงรอ มันกับฝ่ายชนะจะชกเบาๆ ประคองกันอยู่ ทั้งคู่ไม่ยืนนิ่ง",
@@ -466,7 +476,7 @@ while STATE.alive() do
 	))
 	local lines = {}
 	for _, src in ipairs({
-		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "prize" } },
+		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "prize", "opp" } },
 		{ "quest", q, { "phase", "status", "claims", "cash" } },
 		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
 	}) do

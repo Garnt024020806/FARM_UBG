@@ -90,7 +90,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.9"
+rec.ver = "v1.12"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -479,6 +479,8 @@ local function runMatch(s)
 
 	-- เก็บว่าจบแมทจริงไว้ในตัวแปรของรอบนี้ เพราะ rec.status ลากค่าค้างมาจากแมทก่อนได้
 	local ended = false
+	-- แยกเวลาเป็น 2 เฟสไว้ดูว่าแมทไปหนักตรงไหน: ตอนรออีกฝ่ายทำ knockdown ครบ (ease) กับตอนปิดแมท (close)
+	local phaseTime = { ease = 0, close = 0 }
 	local ok, err = pcall(function()
 		local lastFire = 0
 		local lastDash = 0
@@ -498,6 +500,7 @@ local function runMatch(s)
 		-- ตรวจจับความไวสไตล์หมัด (Thrown/วินาที) + ช่วงที่ปล่อยให้อีกฝ่ายได้ชก
 		local rateAt, rateMy, rateOpp = nil, nil, nil
 		local giveUntil, giveLogged = 0, false
+		local lastNow
 		local threatLive, threatMiss, reactAt = false, false, 0
 		while alive() and farm.farmOn ~= false do
 			installPatch()
@@ -557,6 +560,8 @@ local function runMatch(s)
 							local oppRate = (oppT2 - rateOpp) / dt
 							rec.myRate = string.format("%.1f", myRate)
 							rec.oppRate = string.format("%.1f", oppRate)
+							rec.thrown, rec.landed, rec.pw = myStats.Thrown.Value, myStats.Landed.Value, myStats.PowerLanded.Value
+							rec.oppThrown, rec.oppLanded = oppStats.Thrown.Value, oppStats.Landed.Value
 							rec.style = styleName(pl.Name)
 							rec.oppStyle = styleName(ochar.Name)
 							-- ต้อง myRate >= 1.0 ก่อน: ถ้าเราเองก็ชกช้าๆ (0.5/s) ตัวเลขที่ต่างกันคือเสียงรบกวนของหน้าต่างสั้น ไม่ใช่ล็อกอีกฝ่าย
@@ -578,6 +583,15 @@ local function runMatch(s)
 					end
 					-- ช่วงเปิดช่อง: สไตล์ไวๆ ต้องไม่ล็อกอีกตัวจนไม่ได้เหวี่ยงหมัด (จบแมทแล้วเขาไม่ได้ของรางวัล)
 					local giving = now < giveUntil
+					if lastNow then
+						local spent = now - lastNow
+						if easing then
+							phaseTime.ease += spent
+						elseif iWin then
+							phaseTime.close += spent
+						end
+					end
+					lastNow = now
 					local me = hrp.Parent
 					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
 					local swing = (ochar and ochar:GetAttribute("Punching")) ~= nil
@@ -735,13 +749,18 @@ local function runMatch(s)
 							end
 							pending = { t = myT, at = now }
 							-- ตั้งจังหวะลูกถัดไปแบบสุ่ม + พักเป็นชุด คนไม่ชกตรงจังหวะ metronome
-							nextGap = if s.human then gapBase * (0.7 + math.random() * 1.1) else gapBase
+							-- หมัดหนักต้องกดค้าง (releaseAt = now + HEAVY_HOLD) ถ้าลูกถัดไปมาไวกว่านั้น การกดถูกตัดเป็นหมัดเบา
+							-- วัดจริง: ผู้ชนะใช้จังหวะ 0.12 วิ Thrown 194 Landed 152 แต่ PowerLanded แค่ 2 (อีกฝ่าย 43)
+							local base = if isHeavy and gapBase < HEAVY_HOLD * 2 then HEAVY_HOLD * 2 else gapBase
+							nextGap = if s.human then base * (0.7 + math.random() * 1.1) else base
 							-- นับชุดหมัดตลอด (ไม่ใช่เฉพาะโหมดคน) ลูกแรกของชุดถัดไปจะได้เป็น m2 เปิดอีก
 							volley = volley + 1
 							if volley >= volleyMax then
 								volley = 0
 								volleyMax = math.random(VOLLEY_MIN, VOLLEY_MAX)
-								if s.human then
+								-- ตอนปิดแมท (โควตาอีกฝ่ายครบแล้ว) ไม่พักเลย: วัดจริงผู้ชนะชกแค่ 1.2 หมัด/วิ เพราะพักเป็นชุด
+								-- กินเวลาไป 1 ใน 3 ของแมท 289 วิ
+								if s.human and (not closing) then
 									restUntil = now + REST_MIN + math.random() * (REST_MAX - REST_MIN)
 								end
 							end
@@ -792,14 +811,17 @@ local function runMatch(s)
 		rec.rewards = (rec.rewards or 0) + (if got then 1 else 0)
 		rec.matches = rec.matches + 1
 		rec.lastSec = math.floor(os.clock() - matchAt)
+		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		rec.phase = "done"
 		note(string.format(
-			"match %d finished in %ds, score %s, reward %s, %s %ss/s vs %s %ss/s",
+			"match %d finished in %ds, score %s, reward %s, %s %ss/s vs %s %ss/s, T%s L%s P%s | opp T%s L%s | ease %ss close %ss",
 			rec.matches,
 			rec.lastSec,
 			tostring(rec.score),
 			if got then "rolled" else "none",
-			tostring(rec.style), tostring(rec.myRate), tostring(rec.oppStyle), tostring(rec.oppRate)
+			tostring(rec.style), tostring(rec.myRate), tostring(rec.oppStyle), tostring(rec.oppRate),
+			tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw), tostring(rec.oppThrown), tostring(rec.oppLanded),
+			tostring(rec.easeSec), tostring(rec.closeSec)
 		))
 		return true
 	end

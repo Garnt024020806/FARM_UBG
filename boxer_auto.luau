@@ -21,9 +21,20 @@ local RING_ID = 1
 local PUNCH_RANGE = 6.5
 local WALK_RANGE = 6.0
 local LOSER_KD = 2
-local EASE_GAP = 12
+-- ตัวคูณจังหวะช้าตอนผู้ชนะประคองสกอร์ (ค่าเก่า 12 = หนาระหว่างหมัด 0.96 วิ แมทลาก 6.5 นาที)
+local EASE_GAP = 6
 local EASE_DONE = 14
-local FIRE_GAP = 0.08
+local FIRE_GAP = 0.30
+-- จังหวะแบบคน (ปิดได้ผ่านเมนู "ทำจังหวะแบบคน") ค่าเดิม 0.08 = ~10 หมัด/วินาที กับ dash ทุกลูกที่สงสัย
+-- คนจริงชก 2-3 หมัด/วินาที จังหวะไม่เสมอ มีพัก มีรับหมัดไม่ทัน ถ้าไม่ใส่ตัวนี้ stats ในเกมฟ้องว่าเป็น bot
+local REACT_MIN = 0.10
+local REACT_MAX = 0.24
+local MISS_CHANCE = 0.22
+local REST_MIN = 1.2
+local REST_MAX = 2.6
+local VOLLEY_MIN = 4
+local VOLLEY_MAX = 9
+local DASH_HUMAN_CD = 2.5
 local LOOP_WAIT = 0.02
 local POLL_WAIT = 0.5
 local BETWEEN_MATCH = 3
@@ -72,6 +83,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
+rec.ver = "v1.5"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -135,6 +147,7 @@ local function sendBlock(on)
 end
 
 installPatch()
+math.randomseed(math.floor(tick() * 1000) % 2147483647)
 
 STATE.onCleanup(function()
 	-- Only the copy that is still current may touch the shared controls; a retired copy restoring them
@@ -304,6 +317,9 @@ local function settings()
 	return {
 		winner = farm.winner or WINNER_NAME,
 		loserKd = math.min(2, tonumber(farm.loserKd) or LOSER_KD),
+		ease = math.max(1, tonumber(farm.easeMul) or EASE_GAP),
+		loserHeavy = farm.loserHeavy ~= false,
+		human = farm.humanOn ~= false,
 		range = tonumber(farm.punchRange) or PUNCH_RANGE,
 		gap = tonumber(farm.fireGap) or FIRE_GAP,
 		ring = tonumber(farm.ringId) or RING_ID,
@@ -352,7 +368,7 @@ local function collectReward()
 			end
 		elseif saw and gone > 4 then
 			break
-		elseif (not saw) and gone > 6 then
+		elseif (not saw) and gone > 12 then
 			note("no reward crate this match (fight conditions not met?)")
 			break
 		end
@@ -403,6 +419,7 @@ local function runMatch(s)
 	local myKD0 = stats[myIndex].Knockdowns.Value
 	local oppKD0 = stats[oppIndex].Knockdowns.Value
 	note(string.format("match on, kd base me=%d opp=%d", myKD0, oppKD0))
+	local matchAt = os.clock()
 
 	-- เก็บว่าจบแมทจริงไว้ในตัวแปรของรอบนี้ เพราะ rec.status ลากค่าค้างมาจากแมทก่อนได้
 	local ended = false
@@ -417,6 +434,11 @@ local function runMatch(s)
 		local side = 1
 		local pending
 		local guardUntil = 0
+		-- จังหวะแบบคน: ระยะห่างหมัดลูกถัดไป (ไม่เสมอ) + นับชุดหมัดแล้วพัก + สถานะ \"หมัดเขากำลังจะมา\"
+		local nextGap = s.gap
+		local volley, volleyMax = 0, VOLLEY_MIN
+		local restUntil = 0
+		local threatLive, threatMiss, reactAt = false, false, 0
 		while alive() and farm.farmOn ~= false do
 			installPatch()
 			local cd, occ, _, hrp = getState()
@@ -436,7 +458,7 @@ local function runMatch(s)
 					if pending then
 						if myT > pending.t or occ.Punching.Value then
 							pending = nil
-						elseif os.clock() - pending.at > 0.5 then
+						elseif os.clock() - pending.at > 1.5 then
 							note("throw not registered")
 							pending = nil
 						end
@@ -458,7 +480,7 @@ local function runMatch(s)
 					local easeMul = 0
 					if iWin then
 						if oppKd < s.loserKd then
-							easeMul = EASE_GAP
+							easeMul = s.ease
 						end
 					elseif myKd >= s.loserKd then
 						easeMul = EASE_DONE
@@ -477,6 +499,17 @@ local function runMatch(s)
 						local lead = hitUntil - workspace:GetServerTimeNow()
 						incoming = lead > 0 and lead <= HIT_LEAD
 					end
+					-- นับเฉพาะ \"ลูกใหม่\": คนreact ตอนเห็นหมัดออก ไม่ใช่รู้ล่วงหน้าทุก tick
+					-- และสุ่มหลุด (threatMiss) ให้ Defended / perfect dodge ไม่เต็ม 100% แบบ bot
+					local rawThreat = swing or incoming
+					if rawThreat and not threatLive then
+						threatLive = true
+						reactAt = now + (if s.human then REACT_MIN + math.random() * (REACT_MAX - REACT_MIN) else 0)
+						threatMiss = (s.human and math.random() < MISS_CHANCE) or false
+					elseif not rawThreat then
+						threatLive = false
+					end
+					local threat = threatLive and (not threatMiss) and now >= reactAt
 					-- ทิศ + หน้าต่างที่เกมขอสำหรับ "หลบเนียน": เขียนไว้บนตัวเราเองตอนหมัดอีกฝ่ายกำลังจะถึง
 					-- เวลาในหน้าต่างนี้เป็นวินาทีเดียวกับ os.clock() (เทสต์แล้ว closeAt อยู่ถัดจาก now ~0.1 วิ)
 					local openAt = me:GetAttribute("IncomingDodgeOpens")
@@ -496,9 +529,10 @@ local function runMatch(s)
 					local inWindow = (type(openAt) == "number") and (type(closeAt) == "number")
 						and now > openAt - DASH_LEAD and now < closeAt
 					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้
-					local wantDash = s.dash and dist <= DASH_RANGE and (inWindow or swing or incoming)
+					local wantDash = s.dash and dist <= DASH_RANGE and (inWindow or threat)
 						and (not occ.Dashing.Value) and (not occ.Punching.Value) and (not occ.Stunned.Value)
-						and cd.Stamina.Value >= DASH_STAM and now - lastDash >= DASH_CD
+						and cd.Stamina.Value >= DASH_STAM
+						and now - lastDash >= (if s.human then DASH_HUMAN_CD else DASH_CD)
 					if wantDash then
 						-- ทิศ dash มาจาก stick ที่ป้อนอยู่ตอนเกมเริ่ม dash ถ้าป้อนศูนย์จะ ณ ที่เดิมไม่พ้นหมัด
 						-- เลยป้อนค้างไว้ DASH_HOLD วิ ตั้งแต่ก่อนส่งคำสั่ง
@@ -532,7 +566,7 @@ local function runMatch(s)
 					local canPunch = free and (not occ.Punching.Value)
 					-- No turn-taking: waiting for the other glove to land first roughly halved how many
 					-- punches connected, which is what made a round run long.
-					local gap = if easing then s.gap * easeMul else s.gap
+					local gapBase = if easing then s.gap * easeMul else s.gap
 					-- สวนหมัด: ส่งทันทีที่อีกฝ่ายกำลังเหวี่ยงและหน้าต่างสวนของเขายังเปิด ไม่ต้องรอจังหวะ gap
 					local counter = s.counter and swing and canPunch and dist <= s.range
 						and CounterWindow.IsOpen(ochar)
@@ -543,11 +577,13 @@ local function runMatch(s)
 						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
 					local oppGuarding = (oocc and oocc.Blocking.Value) == true
 					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
-					local heavy = (not easing) and (oppGuarding or (not s.m1))
+					-- บวกอีกข้อ: ฝ่ายที่ต้องทำ knockdown ให้ครบโควตา ต่อยหนักตั้งแต่ต้น เพราะหมัดเบา
+					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
+					local heavy = (not easing) and (oppGuarding or (not s.m1) or (s.loserHeavy and not iWin))
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
-					local due = dist <= s.range and (not incoming) and now >= guardUntil
-						and (feint or (canPunch and (counter or now - lastFire >= gap)))
+					local due = dist <= s.range and (not threat) and now >= guardUntil and now >= restUntil
+						and (feint or (canPunch and now - lastFire >= (if counter then nextGap * 0.5 else nextGap)))
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
 					local ult = false
 					if s.ult and ocd and canPunch and (not blocking) and dist <= s.range
@@ -595,21 +631,31 @@ local function runMatch(s)
 								rec.counters = rec.counters + 1
 							end
 							pending = { t = myT, at = now }
+							-- ตั้งจังหวะลูกถัดไปแบบสุ่ม + พักเป็นชุด คนไม่ชกตรงจังหวะ metronome
+							nextGap = if s.human then gapBase * (0.7 + math.random() * 1.1) else gapBase
+							if s.human then
+								volley = volley + 1
+								if volley >= volleyMax then
+									volley = 0
+									volleyMax = math.random(VOLLEY_MIN, VOLLEY_MAX)
+									restUntil = now + REST_MIN + math.random() * (REST_MAX - REST_MIN)
+								end
+							end
 						end
 					else
 						-- การ์ดค้างตอนโดนรัว: ยกตอนมีหมัดเขากำลังจะถึง แม้ตอนนั้น animation หมัดเราวิ่งอยู่
 						-- (แบบเดิมบังคับว่าต้องไม่ได้ชก = การ์ดไม่ยกเลย Defended เป็น 0 ทั้งแมท)
 						local lowEn = cd.BlockEnergy.Value < GUARD_EN
-						if s.guard and (not blocking) and (not lowEn) and (swing or incoming)
+						if s.guard and (not blocking) and (not lowEn) and threat
 							and occ.CanBlock.Value and now - lastUnblock >= REBLOCK then
 							sendBlock(true)
 							guardUntil = now + GUARD_HOLD
 							rec.blocks = rec.blocks + 1
-						elseif blocking and (swing or incoming) then
+						elseif blocking and threat then
 							-- เขายังเหวี่ยงไม่หยุด ต่อเวลาค้างการ์ดออกไปอีก
 							guardUntil = now + GUARD_HOLD
 						elseif blocking and ((not s.guard) or lowEn or occ.Stunned.Value
-							or (now >= guardUntil and (not swing) and (not incoming))) then
+							or (now >= guardUntil and not threat)) then
 							sendBlock(false)
 						end
 					end
@@ -641,10 +687,12 @@ local function runMatch(s)
 		local got = collectReward()
 		rec.rewards = (rec.rewards or 0) + (if got then 1 else 0)
 		rec.matches = rec.matches + 1
+		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.phase = "done"
 		note(string.format(
-			"match %d finished, score %s, reward %s",
+			"match %d finished in %ds, score %s, reward %s",
 			rec.matches,
+			rec.lastSec,
 			tostring(rec.score),
 			if got then "rolled" else "none"
 		))

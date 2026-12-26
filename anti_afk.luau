@@ -36,15 +36,17 @@ local store = _G.__antiafk or {}
 _G.__antiafk = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
-rec.ver = "v1.1"
+rec.ver = "v1.3"
 rec.log = {}
-rec.pokes = 0
-rec.arrivals = 0
-rec.skips = 0
-rec.idled = 0
-rec.landed = false
+-- ตัวเลข stats เป็นของสะสมตั้งแต่เข้าเซิร์ฟ ถ้าเซ็ต 0 ใหม่ทุกครั้งที่ live-reload
+-- จะอ่านไม่ได้เลยว่าเคยขยับกี่ครั้ง (เคยเห็น pokes=3 ทั้งที่อยู่ในเซิร์ฟมา 13 นาที)
+rec.pokes = rec.pokes or 0
+rec.arrivals = rec.arrivals or 0
+rec.skips = rec.skips or 0
+rec.idled = rec.idled or 0
+rec.landed = rec.landed or false
 rec.active = false
-rec.lastPoke = 0
+rec.lastPoke = rec.lastPoke or 0
 rec.status = "boot"
 rec.phase = "boot"
 rec.pause = false
@@ -149,4 +151,8 @@ while alive() do
 		task.wait(0.5)
 	end
 end
-rec.phase = "done"
+-- ตัวที่โดน copy ใหม่แทนที่แล้วยกเลิก loop แล้ว ปล่อยให้ copy ใหม่เขียนสถานะเอง
+-- ไม่งั้นค่า phase ที่เขียนตอนจบจะทับของรอบใหม่ (เคยเป็น "done" ทั้งที่ยังขยับอยู่)
+if alive() then
+	rec.phase = "done"
+end

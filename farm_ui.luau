@@ -21,8 +21,11 @@ local DEFAULTS = {
 	requeue = true,
 	winner = "dog498765320",
 	loserKd = 2,
+	easeMul = 6,
+	loserHeavy = true,
+	humanOn = true,
 	punchRange = 6.5,
-	fireGap = 0.08,
+	fireGap = 0.30,
 	ringId = 1,
 	m1 = true,
 	guardOn = true,
@@ -128,6 +131,35 @@ farmTab:CreateSlider({
 	value = cfg.loserKd,
 	callback = function(v)
 		cfg.loserKd = v
+	end,
+})
+farmTab:CreateToggle({
+	name = "ทำจังหวะแบบคน",
+	description = "เปิด = ชก 2-3 หมัด/วินาที จังหวะสุ่ม มีพักเป็นชุด มี reaction ช้า 0.1-0.24 วิ และหลุดรับหมัดบ้าง ปิด = ชกตามค่าหนาระหว่างหมัดเป๊ะๆ (stats ในเกมจะดูไม่เป็นคน)",
+	flag = "HumanOn",
+	value = cfg.humanOn,
+	callback = function(on)
+		cfg.humanOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ฝ่ายแพ้ต่อยหนักจนครบโควตา",
+	description = "เปิด = ฝ่ายที่ต้องทำ knockdown ส่งหมัดหนัก (m2) กว่าจะครบโควตาใช้เวลาน้อยลงมาก แมทจึงจบเร็วขึ้น ปิด = ใช้หมัดเบาเหมือนเวอร์ชันเก่า",
+	flag = "LoserHeavy",
+	value = cfg.loserHeavy,
+	callback = function(on)
+		cfg.loserHeavy = on
+	end,
+})
+farmTab:CreateSlider({
+	name = "ตัวคูณจังหวะช้าตอนประคอง",
+	description = "ตอนรอให้อีกฝ่ายทำ knockdown ครบ ผู้ชนะจะชกช้าลงเท่านี้ (1 = ไม่ช้าเลย, ค่าน้อย = แมทจบเร็วขึ้น, ค่ามาก = สกอร์ค่อยๆ เคลื่อนดูเนียนกว่า) ค่าเก่า 12 ใช้เวลา ~6.5 นาที/แมท",
+	flag = "EaseMul",
+	range = { 1, 14 },
+	increment = 1,
+	value = cfg.easeMul,
+	callback = function(v)
+		cfg.easeMul = v
 	end,
 })
 farmTab:CreateSlider({
@@ -355,8 +387,9 @@ while STATE.alive() do
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}
 	nowText:Set(string.format(
-		"farm %s | แมท %s (%s) | หมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
+		"farm %s | boxer %s | แมท %s (%s) | หมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
 		if cfg.farmOn then "ON" else "OFF",
+		short(b.ver or "ไม่รัน"),
 		short(b.phase or "-"),
 		short(b.score or b.status or "-"),
 		tostring(b.punches or 0),

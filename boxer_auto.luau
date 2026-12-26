@@ -28,10 +28,10 @@ local FIRE_GAP = 0.30
 -- ตัวที่ชนะตามที่ตั้งไว้ ชกไวกว่า 0.15 วิ/หมัดเสมอ ไม่ต้องรอจังหวะประคองสกอร์ (คนขอแมทให้จบไวกว่านี้)
 local WIN_GAP = 0.12
 -- วัดความไวหมัดของแต่ละสไตล์: นับ Thrown ของสองฝ่ายทุก RATE_WIN วิ
-local RATE_WIN = 4
+local RATE_WIN = 8
 -- ถ้าอีกฝ่ายชกได้ไม่ถึง 40% ของเรา = สไตล์เราไวเกินจนล็อกเขาไว้ (เพื่อนที่ใช้สคริปต์โดนแล้วไม่ได้กล่องตอนจบแมท)
 local GIVE_FRAC = 0.4
-local GIVE = 2.0 -- ปล่อยว่างให้เขาได้เหวี่ยงจริงเท่านี้ วินาที (ไม่กัน ไม่สวน ไม่ชก)
+local GIVE = 1.5 -- ปล่อยว่างให้เขาได้เหวี่ยงจริงเท่านี้ วินาที (ไม่กัน ไม่สวน ไม่ชก)
 -- จังหวะแบบคน (ปิดได้ผ่านเมนู "ทำจังหวะแบบคน") ค่าเดิม 0.08 = ~10 หมัด/วินาที กับ dash ทุกลูกที่สงสัย
 -- คนจริงชก 2-3 หมัด/วินาที จังหวะไม่เสมอ มีพัก มีรับหมัดไม่ทัน ถ้าไม่ใส่ตัวนี้ stats ในเกมฟ้องว่าเป็น bot
 local REACT_MIN = 0.10
@@ -90,7 +90,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.8"
+rec.ver = "v1.9"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -559,7 +559,8 @@ local function runMatch(s)
 							rec.oppRate = string.format("%.1f", oppRate)
 							rec.style = styleName(pl.Name)
 							rec.oppStyle = styleName(ochar.Name)
-							if myRate >= 0.5 and oppRate < myRate * GIVE_FRAC then
+							-- ต้อง myRate >= 1.0 ก่อน: ถ้าเราเองก็ชกช้าๆ (0.5/s) ตัวเลขที่ต่างกันคือเสียงรบกวนของหน้าต่างสั้น ไม่ใช่ล็อกอีกฝ่าย
+							if myRate >= 1.0 and oppRate < myRate * GIVE_FRAC then
 								giveUntil = now + GIVE
 								if not giveLogged then
 									giveLogged = true
@@ -667,7 +668,10 @@ local function runMatch(s)
 					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
 					-- บวกอีกข้อ: ฝ่ายที่ต้องทำ knockdown ให้ครบโควตา ต่อยหนักตั้งแต่ต้น เพราะหมัดเบา
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
-					local heavy = (not easing) and (oppGuarding or (not s.m1) or (s.loserHeavy and not iWin) or volley == 0)
+					-- ปิดแมท: อีกฝ่ายทำโควตา knockdown ครบแล้ว (easing จบ) ผู้ชนะต้องสลับ m2 ไม่งั้นเลือดเทา Recovery หมอบทัน
+					-- วัดจริง: หมัดเบา 79 ลูกที่ลง = 0 knockdown ส่วนหมัดหนัก 29 ลูก = 1 knockdown
+					local closing = iWin and (not easing)
+					local heavy = (not easing) and (oppGuarding or (not s.m1) or (s.loserHeavy and not iWin) or volley == 0 or (closing and volley % 2 == 1))
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
 					local due = dist <= s.range and (not giving) and (not threat) and now >= guardUntil and now >= restUntil

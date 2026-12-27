@@ -15,8 +15,53 @@ local pl = game.Players.LocalPlayer
 local farm = _G.__farm or {}
 _G.__farm = farm
 
+-- โดนเปลี่ยนเซิร์ฟเวอร์ = Roblox สร้างโลกใหม่ทั้งก้อน ค่าที่ตั้งไว้ในเมนูหายหมด ฟาร์มกลับไปชกกับบัญชีตัวเองเงียบๆ
+-- ถ้ายังไม่มีเมนูรันอยู่ (headless) ให้อ่านค่าที่เคยเซฟไว้จากไฟล์ garnfarm/cfg.txt แทน
+-- รูปแบบบรรทัดละ key=value (เขียน true/false ตัวเลข หรือชื่อ) ไฟล์นี้สร้างได้จากเมนู farm_ui หรือเขียนเอง
+local function loadFarmFile()
+	if type(readfile) ~= "function" then
+		return false
+	end
+	local ok, txt = pcall(readfile, "garnfarm/cfg.txt")
+	if not (ok and type(txt) == "string") then
+		return false
+	end
+	local n = 0
+	for line in txt:gmatch("[^\r\n]+") do
+		local k, v = line:match("^%s*(%w+)%s*=%s*(.-)%s*$")
+		if k then
+			if v == "true" then
+				farm[k] = true
+			elseif v == "false" then
+				farm[k] = false
+			elseif tonumber(v) then
+				farm[k] = tonumber(v)
+			else
+				farm[k] = v
+			end
+			n = n + 1
+		end
+	end
+	return n > 0
+end
+
+if next(farm) == nil then
+	farm.__fromFile = loadFarmFile()
+end
+
+-- ค่าเริ่มต้นที่จำเป็นต่อการได้กล่อง: ไปชกกับคนอื่นในเซิร์ฟ + เลือกเวทีที่ใกล้ตัวที่สุด
+-- ใส่ไว้ตรงนี้แทนที่จะใส่ในเมนู เพราะไฟล์ cfg.txt เก่าอาจยังไม่มี 2 คีย์นี้ script จะตกไปโหมดจับคู่ชกกันเอง
+if farm.solo == nil then
+	farm.solo = true
+end
+if farm.ringNearest == nil then
+	farm.ringNearest = true
+end
+
 -- ค่าพวกนี้เป็นค่าตั้งต้น ใช้ตอนที่ไม่ได้เปิดเมนู farm_ui เท่านั้น
-local WINNER_NAME = "dog498765320"
+-- ตั้งเป็น "none" เพราะค่าอื่นที่ทำให้เกมจ่ายกล่องคือสองฝ่ายชกกันจริง ไม่ได้จัดฉากให้ใครชนะ
+-- ถ้าจะจับคู่ชกกับบัญชีตัวเอง 2 เครื่อง ให้เลือกชื่อผู้ชนะในเมนู (สวิตช์ "หาแมทในเซิร์ฟ" ต้องปิดด้วย)
+local WINNER_NAME = "none"
 local RING_ID = 1
 local PUNCH_RANGE = 6.5
 local WALK_RANGE = 6.0
@@ -41,11 +86,20 @@ local CHAIN_KEEP = 1.1
 -- เราเพิ่งโดนลดเลือด = เป็นฝ่ายโดนรัว ให้นั่งยกการ์ดค้างจนกว่าเขาจะหมดพลัง
 local HIT_KEEP = 1.2 -- คนโดนหมัดค้างยกการ์ดไม่ชกกลับนานแค่นี้
 local STAM_EMPTY = 12 -- พลังอีกฝ่ายต่ำกว่านี้ถือว่าหมดสภาพ เป็นจังหวะสวนของเรา
-local STAM_BACK = 15 -- พลังเราเหลือเท่านี้ = หมดแรง ถอยออกจากวงไปพัก (หมัดหนึ่งกินพลังราว 5)
+-- วัดจริงบนเซิร์ฟ public: หมัด 1 ลูกทำให้พลังตก 8-16, dashกินพลังราว 19 และเกมขอพลังขั้นต่ำ 25
+-- เกณฑ์หยุดชก = 25 (ที่ dash ต้องใช้) + 10 (หมัดอีก 1 ลูกที่เพิ่งออกไป) = 35
+-- ถ้าตั้งต่กว่านี้ ชกจบชุดแล้วพลังจะหลุดต่ำกว่า 25 = หลบไม่ได้และโดนหมัดสวย (เป็นเรื่องที่ผู้ใช้ทัก)
+local STAM_BACK = 35 -- พลังเราเหลือเท่านี้ = หยุดชกและพัก ให้พลังยังมากพอกด dash หลบเสมอ
 local STAM_READY = 85 -- ฟื้นถึงเท่านี้ค่อยกลับเข้าไปชกต่อ
 local BACK_DIST = 9 -- ถอยให้ห่างขนาดนี้ (เกินระยะหมัดอยู่แล้ว เบาะห่างกัน 25 เวทีกว้าง 30 ไม่หลุดขอบ)
 local WEARY_MIN = 2.5 -- พักอย่างน้อยแค่นี้ ไม่งั้นจะหายไปแวบเดียวไม่เป็นการถอยจริง
 local WEARY_MAX = 8 -- พักนานสุดแค่นี้ กันยืนเฉยทั้งแมทถ้าพลังไม่ฟื้นจริง
+-- วัดจริงจากเซิร์ฟ public (จอ GARNT_IOS ตอนแมทกำลังชก, สุ่มอ่านทุก 0.05 วิ):
+-- หมัด 1 ลูกทำให้พลังตก 8-16, พลังฟื้นกลับเต็ม 100 ภายในราว 1 วิหลังหยุดชก
+local PUNCH_STAM = 10 -- ใช้กะว่าหมัด 1 ลูกกินพลังแค่นี้ เพื่อคำนวณว่าชุดนี้ควรชกกี่หมัด
+local HUMAN_RATE = 0.7 -- ค่าเริ่มต้นของสไลเดอร์ "หมัด/วินาทีเฉลี่ย" (คนจริงวัดได้ 0.67-0.69)
+local PACE_MIN = 0.2 -- ตัวคูณเวลาพักต่ำสุด (พักสั้นสุด = 0.24 วิ) ตั้งเผื่อไว้เพราะในเกมจริงมีอย่างอื่นกินเวลา
+local PACE_MAX = 3 -- ตัวคูณเวลาพักสูงสุด กันชกช้าจน stats ไม่ดูเป็นคน
 local M2_CHANCE = 0.25 -- โอกาสสลับหมัดหนักแบบสุ่ม (รวมถึงตอน chain m1 ก็ได้ด้วย)
 -- โหมดนัววัดจริง: เกมรับหมัดได้สูงสุดราว 1.7 ลูก/วินาที เราทำได้เฉลี่ยราว 1.2 ลูก/วินาที
 -- ส่วนที่เสียเวลาจริงคือคนโดนหมัดแล้วยกการ์ดค้าง 1.2 วินาทีไม่ชกกลับ โหมดนัวจึงลดเหลือ 0.5
@@ -89,6 +143,9 @@ local FEINT_CD = 1.5 -- เว้นระยะระหว่างหมั�
 local DASH_RANGE = 9 -- ไกลกว่านี้ถือว่าเขาชกไม่ถึงเรา ไม่ต้องเสียพลังหลบ
 local REWARD_WAIT = 10 -- รอดูกล่องหลังจบแมทแค่นี้ (กล่องจริงมักมาช้ากว่านี้ collectReward นับต่อให้)
 local SOLO_WAIT = 180 -- โหมดชกกับคนอื่น: รอให้มีคนขึ้นเวทีเดียวกันนานแค่นี้
+-- เซิร์ฟที่ไม่มีคนชกเลย = นั่งรอครบ 180 วิแล้วไม่ได้อะไร ตั้งไว้ว่าพลาดติดต่อกันเท่านี้ครั้งให้ข้ามไปเซิร์ฟใหม่
+-- (Roblox จะสุ่มเซิร์ฟอื่นให้ script ทั้งชุดรีสตาร์ตเองจาก autoexec + ค่าจากไฟล์ cfg.txt)
+local HOP_AFTER = 2
 
 local isP1 = (pl.Name == "dog498765320")
 local PAD_NAME = if isP1 then "Pad1" else "Pad2"
@@ -111,10 +168,13 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.20"
+rec.ver = "v1.25"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
+-- ตัวนับที่ต้องนับต่อข้าม reload: done = แมทที่จบจริง, rewards = แมทที่ได้กล่อง, missed = แมทที่จบแล้วไม่ได้กล่อง
+rec.missed = rec.missed or 0
+rec.hops = rec.hops or 0
 rec.history = rec.history or {} -- เวลาแต่ละแมท (mm:ss) เก็บต่อข้าม reload
 rec.dashes = 0
 rec.pdodges = 0
@@ -190,6 +250,57 @@ STATE.onCleanup(function()
 	patched = false
 	rec.status = "cleanup"
 end)
+
+-- ชุดหมัด + เวลาพัก คำนวณจากพลังที่เหลือจริง ไม่ใช่ตัวเลขตาย
+-- ชกต่อเมื่อพลังเหลือพอ: พลัง 100 กับ reserve 30 และหมัดละ 10 = ชกได้ 7 หมัดแล้วต้องพัก
+local function volleySize(stam)
+	local room = math.floor((stam - STAM_BACK) / PUNCH_STAM)
+	if room < VOLLEY_MIN then
+		return VOLLEY_MIN
+	end
+	if room > VOLLEY_MAX then
+		return VOLLEY_MAX
+	end
+	return room
+end
+
+-- ปรับเวลาพักให้ความถี่หมัดเข้าใกล้ค่าที่ตั้งไว้
+-- วัดได้เร็วกว่าเป้า = ยืดเวลาพักออก, ช้ากว่าเป้า = หั่นเวลาพัก (คูณด้วย measured/target ไม่ใช่ target/measured)
+local function paceStep(pace, target, measured)
+	if target <= 0 or measured <= 0 then
+		return pace
+	end
+	local p = pace * math.pow(measured / target, 0.7)
+	if p < PACE_MIN then
+		return PACE_MIN
+	end
+	if p > PACE_MAX then
+		return PACE_MAX
+	end
+	return p
+end
+
+-- ของที่กินการ์ดตอนมีหลายจอ: ฝนสะเก็ด, รอยเดิน, แสง (เกมสร้างทิ้งไว้จนค้างในฉาก 800+ ตัว)
+local FX = { ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true, PostEffect = true }
+
+local function killFx(inst)
+	if FX[inst.ClassName] and inst.Enabled then
+		inst.Enabled = false
+	end
+end
+
+-- วัดจริงบนเครื่อง 4 จอ (i5-12400F + GTX 1060, VRAM ใช้ 4888/6144 MB) ตอนแมทกำลังชกบนจอนี้
+-- เปิดเอฟเฟกต์: เฉลี่ย 32-37 FPS + มีเฟรมช้าเกิน 0.3 วินาที 7-12 ครั้งต่อ 240 เฟรม
+-- ปิดเอฟเฟกต์: เฉลี่ย 44-50 FPS + เหลือ 0-6 ครั้ง (ค่ามัธยฐานเท่ากัน 62 เพราะชนเพดาน 60 ของเกม)
+-- ที่ลองเปลี่ยนวิธีเรนเดอร์ (ShadowMap -> Compatibility) ด้วย ไม่ได้อะไรเพิ่ม จึงไม่ใส่
+-- ปิดแค่ภาพ ไม่แตะตัวเลขที่เกมใช้อ่านผล ยังชกและนับกล่องเหมือนเดิม
+local function fpsBoost()
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		killFx(inst)
+	end
+	-- เกมสร้างสะเก็ดใหม่ทุกลูกที่โดน = ต้องปิดต่อเนื่อง ไม่งั้นสะสมจนกระตุกเท่าเดิม
+	STATE.connect(workspace.DescendantAdded, killFx)
+end
 
 local function flat(v)
 	return Vector3.new(v.X, 0, v.Z)
@@ -318,46 +429,65 @@ end
 -- ของเดิมตายตัวว่าคนชื่อ dog498765320 ใช้ Pad1 เท่านั้น: ถ้าอีกเครื่องใช้ชื่อบัญชีอื่น (ตอนแจกเพื่อน)
 -- หรือมีคนอื่นมายืนก่อน ทั้งสองตัวจะมุ่งไปเบาะเดียวกัน แล้วตัวที่มาทีหลังยืนนิ่งรอทั้งแมท
 -- ลำดับ: เบาะของเรา -> อีกเบาะของเวทีนี้ -> ไล่เวทีอื่น (เบาะของตัวเองก่อนเหมือนกัน)
-local function findFreePad(wantId, solo)
+-- nearest = เดินไปเวทีที่ใกล้ตัวละครที่สุด แทนที่จะยึดเวทีเลขที่ตั้งไว้ (เซิร์ฟ global มีหลายเวที
+-- และแต่ละตัวเกิดคนละจุด ของเดิมเดินไปเวที 1 อย่างเดียว บางทีไกลกัน 250 studs ใช้เวลาเดินเป็นนาที)
+-- สลับลำดับเฉพาะเวทีที่จะมองก่อน กติกาเลือกเบาะยังเหมือนเดิมทุกข้อ
+local function findFreePad(wantId, solo, nearest)
 	local first = findRing(wantId)
-	local others = {}
-	for _, r in workspace.Rings:GetChildren() do
-		if r ~= first then
-			table.insert(others, r)
+	local order = {}
+	local _, _, _, hrp = getState()
+	if nearest and hrp then
+		-- วัดจาก PrimaryPart ชื่อ "Centre" ซึ่งเวทีทั้ง 13 ตัวมีครบ (ยืนยันจากในเซิร์ฟจริง)
+		local listed = {}
+		for _, r in workspace.Rings:GetChildren() do
+			local ok, pv = pcall(function()
+				return r:GetPivot().Position
+			end)
+			table.insert(listed, { r = r, d = if ok then (pv - hrp.Position).Magnitude else 1 / 0 })
+		end
+		table.sort(listed, function(a, b)
+			return a.d < b.d
+		end)
+		for _, e in ipairs(listed) do
+			table.insert(order, e.r)
+		end
+	else
+		if first then
+			table.insert(order, first)
+		end
+		for _, r in workspace.Rings:GetChildren() do
+			if r ~= first then
+				table.insert(order, r)
+			end
 		end
 	end
 	if solo then
 		-- ไปเวทีที่มีคนยืนอยู่เบาะตรงข้ามก่อน (เกมจับคู่คนที่อยู่ในเวทีเดียวกัน)
-		for k = 1, #others + 1 do
-			local ring = if k == 1 then first else others[k - 1]
-			if ring then
-				for _, name in ipairs({ "Pad1", "Pad2" }) do
-					local pad = ring:FindFirstChild(name)
-					local other = ring:FindFirstChild(if name == "Pad1" then "Pad2" else "Pad1")
-					local who = padUser(other)
-					local base = pad and pad:FindFirstChild("Base")
-					if base and padFree(pad) and who and who ~= pl.Name then
-						return ring, pad, base
-					end
-				end
-			end
-		end
-	end
-	for i = 1, #others + 1 do
-		local ring = if i == 1 then first else others[i - 1]
-		if ring then
-			for _, name in ipairs({ PAD_NAME, if PAD_NAME == "Pad1" then "Pad2" else "Pad1" }) do
+		for _, ring in ipairs(order) do
+			for _, name in ipairs({ "Pad1", "Pad2" }) do
 				local pad = ring:FindFirstChild(name)
+				local other = ring:FindFirstChild(if name == "Pad1" then "Pad2" else "Pad1")
+				local who = padUser(other)
 				local base = pad and pad:FindFirstChild("Base")
-				if base and padFree(pad) then
+				if base and padFree(pad) and who and who ~= pl.Name then
 					return ring, pad, base
 				end
 			end
 		end
 	end
-	-- ไม่มีเบาะว่างเลย (แมทคนอื่นยังชกอยู่) คืนเบาะของเราที่เวทีเดิม ให้นั่งรอเกมดึงเข้าคิว
-	local pad = first and first:FindFirstChild(PAD_NAME)
-	return first, pad, pad and pad:FindFirstChild("Base")
+	for _, ring in ipairs(order) do
+		for _, name in ipairs({ PAD_NAME, if PAD_NAME == "Pad1" then "Pad2" else "Pad1" }) do
+			local pad = ring:FindFirstChild(name)
+			local base = pad and pad:FindFirstChild("Base")
+			if base and padFree(pad) then
+				return ring, pad, base
+			end
+		end
+	end
+	-- ไม่มีเบาะว่างเลย (แมทคนอื่นยังชกอยู่) คืนเบาะของเราที่เวทีแรกของคิว ให้นั่งรอเกมดึงเข้าคิว
+	local head = order[1]
+	local pad = head and head:FindFirstChild(PAD_NAME)
+	return head, pad, pad and pad:FindFirstChild("Base")
 end
 
 local function walkToPad(ring, pad, base)
@@ -475,7 +605,11 @@ local function settings()
 		fast = farm.fastOn == true,
 		lock = farm.lockOn == true,
 		solo = farm.solo == true,
+		ringNearest = farm.ringNearest == true,
+		hop = farm.hopOn ~= false,
+		hopAfter = math.max(1, math.floor(tonumber(farm.hopAfter) or HOP_AFTER)),
 		retreat = farm.retreatOn == true,
+		rate = tonumber(farm.punchRate) or HUMAN_RATE,
 		range = tonumber(farm.punchRange) or PUNCH_RANGE,
 		gap = tonumber(farm.fireGap) or FIRE_GAP,
 		ring = tonumber(farm.ringId) or RING_ID,
@@ -495,7 +629,8 @@ end
 -- จึงนับจากตอนที่เกมเรียก CreateCrateEffect จริง (hook ครั้งเดียว อยู่ต่อข้าม reload ไม่ hook ซ้ำ)
 -- payload ที่เห็นจริง = [1]ชื่อ effect [2]กล่อง [3]ของที่ได้ [4]จำนวน [5]รายชื่อที่สุ่มได้
 -- HOOK_V = รูปร่างของ hook; ขยับเมื่อบังคับให้เครื่องที่ hook รูปเก่าค้างอยู่ติดใหม่ (ชั้นเก่าแค่นับในตารางที่ไม่มีใครอ่านแล้ว)
-local HOOK_V = 2
+-- v3 = เพิ่มตาราง src นับกล่องแยกที่มา (hook เก่าไม่มี src ปิด wrapper แล้ว error)
+local HOOK_V = 3
 local function crateHook()
 	local ok, eh = pcall(function()
 		return require(game.ReplicatedStorage:WaitForChild("Modules"):WaitForChild("EffectHelper"))
@@ -507,7 +642,7 @@ local function crateHook()
 	if h and h.v == HOOK_V and h.fn == eh.CreateCrateEffect then
 		return h -- ยังติดอยู่ (ไม่ hook ซ้ำทับตัวเอง)
 	end
-	h = {v = HOOK_V, n = 0, prize = "-", log = {}}
+	h = {v = HOOK_V, n = 0, prize = "-", log = {}, src = {}}
 	local orig = eh.CreateCrateEffect
 	h.fn = function(a1, ...)
 		h.n = h.n + 1
@@ -516,6 +651,10 @@ local function crateHook()
 			item = item.DisplayName or "หลายชิ้น"
 		end
 		h.prize = tostring(box or "?") .. ": " .. tostring(item)
+		-- นับแยกที่มาของกล่อง (BetterGameReward = กล่องจากแมทชก, อย่างอื่น = เควสต์/กิจกรรม)
+		-- ใช้เทียบจำนวนกับ rec.done เพื่อตอบว่า "จบแมทได้กล่องทุกครั้งจริงไหม"
+		local src = tostring(box or "?")
+		h.src[src] = (h.src[src] or 0) + 1
 		-- วัดจริง: กล่องมาตอนหน้า MatchResults เปิด (ราว +59 วิหลังกดจบแมท) ไม่ใช่ตอนแมทจบ
 		-- จึงจับเวลาไว้ด้วยว่าช้ากี่วินาที จะได้ไม่ต้องนั่งรอทั้งที่ไม่มีอะไรเกิด
 		h.after = math.floor(os.clock() - (store.endAt or os.clock()))
@@ -596,16 +735,19 @@ local function runMatch(s)
 		ensurePvP()
 	end
 	rec.phase = "walk-to-pad"
-	local ring, pad, base = findFreePad(s.ring, s.solo)
+	-- เปิดแล้วช่อง "เลขเวที" ถูกข้าม (วัดระยะจริงจากตัวละคร ณ ตอนจะเดิน ไม่ใช่ค่าที่จำไว้)
+	local near = s.ringNearest == true
+	local ring, pad, base = findFreePad(s.ring, s.solo, near)
 	note(string.format(
-		"walking to %s of ring %s winner=%s kd=%s range=%s gap=%s solo=%s",
+		"walking to %s of ring %s winner=%s kd=%s range=%s gap=%s solo=%s near=%s",
 		tostring(pad and pad.Name),
 		tostring(ring and ring:GetAttribute("RingId")),
 		tostring(s.winner),
 		tostring(s.loserKd),
 		tostring(s.range),
 		tostring(s.gap),
-		tostring(s.solo)
+		tostring(s.solo),
+		tostring(near)
 	))
 	if not walkToPad(ring, pad, base) then
 		handsOff()
@@ -656,8 +798,14 @@ local function runMatch(s)
 		local guardUntil = 0
 		-- จังหวะแบบคน: ระยะห่างหมัดลูกถัดไป (ไม่เสมอ) + นับชุดหมัดแล้วพัก + สถานะ \"หมัดเขากำลังจะมา\"
 		local nextGap = s.gap
-		local volley, volleyMax = 0, VOLLEY_MIN
+		local volley, volleyMax = 0, volleySize(100)
 		local restUntil = 0
+		local pace = 1 -- ตัวคูณเวลาพัก ปรับเองทุก RATE_WIN วิให้ความถี่เข้าค่าที่ตั้ง
+		-- จับเวลาว่าแต่ละช่วงหายไปกับการหยุดอะไร (far = ยังไม่เข้าระยะ, rest = พักเป็นชุด/ถอยพัก,
+		-- stam = พลังต่ำกว่าเกณฑ์, threat/turtle/guard = กำลังกันหรือเพิ่งโดน, busy = animation หมัดยังไม่จบ,
+		-- gap = รอจังหวะลูกถัดไป, punch = ชกอยู่) ดูค่าได้ที่ _G.__boxer[ชื่อเรา].stall
+		local STALL = { far = 0, rest = 0, stam = 0, turtle = 0, threat = 0, guard = 0, busy = 0, gap = 0, punch = 0 }
+		local stallWhy = "punch"
 		local weary, wearyAt = false, 0
 		-- ตรวจจับความไวสไตล์หมัด (Thrown/วินาที) + ช่วงที่ปล่อยให้อีกฝ่ายได้ชก
 		local rateAt, rateMy, rateOpp = nil, nil, nil
@@ -728,6 +876,33 @@ local function runMatch(s)
 							local oppRate = (oppT2 - rateOpp) / dt
 							rec.myRate = string.format("%.1f", myRate)
 							rec.oppRate = string.format("%.1f", oppRate)
+							-- ปิดจังหวพที่ความถี่เฉลี่ยที่ตั้งไว้ (โหมดนัวกับตอนปิดแมทไม่ใช้ เพราะอยากจบไว)
+							if s.human and (not s.fast) then
+								pace = paceStep(pace, s.rate, myRate)
+								rec.pace = string.format("%.2f", pace)
+							end
+							-- รายงานว่า 8 วิที่ผ่านมาเวลาหายไปกับการหยุดอะไร (เรียงจากมากไปน้อย)
+							local tot = 0.5
+							for _, v in pairs(STALL) do
+								tot = tot + v
+							end
+							local why = {}
+							for k, v in pairs(STALL) do
+								if v > 0.3 then
+									why[#why + 1] = { k = k, v = v }
+								end
+							end
+							table.sort(why, function(a, b)
+								return a.v > b.v
+							end)
+							local parts = {}
+							for _, it in ipairs(why) do
+								parts[#parts + 1] = string.format("%s %.0f%%", it.k, it.v / tot * 100)
+							end
+							rec.stall = table.concat(parts, " ")
+							for k in pairs(STALL) do
+								STALL[k] = 0
+							end
 							rec.thrown, rec.landed, rec.pw = myStats.Thrown.Value, myStats.Landed.Value, myStats.PowerLanded.Value
 							rec.oppThrown, rec.oppLanded = oppStats.Thrown.Value, oppStats.Landed.Value
 							rec.style = styleName(pl.Name)
@@ -766,6 +941,7 @@ local function runMatch(s)
 					local passive = giving or bail
 					if lastNow then
 						local spent = now - lastNow
+						STALL[stallWhy] = (STALL[stallWhy] or 0) + spent
 						if easing then
 							phaseTime.ease += spent
 						elseif iWin then
@@ -792,10 +968,13 @@ local function runMatch(s)
 					local ultIn = now - oppUltAt < ULT_BLOCK_DASH
 					local chaining = now - landedAt <= CHAIN_KEEP
 					local tired = (not ultIn) and ocd ~= nil and ocd.Stamina.Value <= STAM_EMPTY
+					-- พลังต่ำกว่านี้หยุดชก: ต้องเหลือพอกด dash หลบเสมอ (dash ขอพลังขั้นต่ำ 25)
+					-- วัดจริง: คนชกตอนพลังเฉลี่ย 51 แล้วหยุดเป็นช่วง ของเดิมชกตอนเฉลี่ย 75 ไม่เคยใช้พลังเลย
+					local lowStam = cd.Stamina.Value < STAM_BACK
 					-- เดินเข้าเดินออกแบบคนชกจริง: รัวหมัดจนพลังเราเกือบหมดแล้วถอยให้พ้นระยะ
 					-- เกมเริ่มฟื้นพลังตอนหยุดชก (หมัดที่โดนบล็อกยังรีเซ็ตการฟื้น) ฟื้นพอแล้วค่อยเดินกลับ
 					-- โหมดนัวข้ามไป เพราะเป้าหมายโหมดนั้นคือปิดแมทให้ไวที่สุด
-					if s.retreat and (not rushAll) and (not weary) and cd.Stamina.Value <= STAM_BACK then
+					if s.retreat and (not rushAll) and (not weary) and lowStam and now - hurtAt <= HIT_KEEP then
 						weary, wearyAt = true, now
 						note(string.format("stamina %.0f, backing off to recover", cd.Stamina.Value))
 					elseif weary and now - wearyAt >= WEARY_MIN and (cd.Stamina.Value >= STAM_READY or now - wearyAt >= WEARY_MAX) then
@@ -913,9 +1092,29 @@ local function runMatch(s)
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
-					local due = dist <= s.range and (not weary) and (not passive) and (not threat) and (not turtle) and now >= releaseAt
+					local due = dist <= s.range and (not weary) and (not lowStam) and (not passive) and (not threat) and (not turtle) and now >= releaseAt
 						and now >= guardUntil and now >= restUntil
 						and (feint or (canPunch and now - lastFire >= (if counter then nextGap * 0.5 else nextGap)))
+					-- บันทึกเหตุผลที่รอบนี้ไม่ได้ชก (เรียงจากเหตุที่เจอบ่อยสุด) ไว้เทียบกับเป้าความถี่
+					if due then
+						stallWhy = "punch"
+					elseif dist > s.range then
+						stallWhy = "far"
+					elseif weary or now < restUntil then
+						stallWhy = "rest"
+					elseif lowStam then
+						stallWhy = "stam"
+					elseif threat then
+						stallWhy = "threat"
+					elseif turtle then
+						stallWhy = "turtle"
+					elseif blocking or now < guardUntil then
+						stallWhy = "guard"
+					elseif not canPunch then
+						stallWhy = "busy"
+					else
+						stallWhy = "gap"
+					end
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
 					-- กดตอนเลือดตัวเองเหลือตามที่ตั้ง (ของเดิมดูเลือดอีกฝ่าย = คนโดนรัวไม่ได้กด)
 					local ult = false
@@ -984,11 +1183,13 @@ local function runMatch(s)
 							volley = volley + 1
 							if volley >= volleyMax then
 								volley = 0
-								volleyMax = math.random(VOLLEY_MIN, VOLLEY_MAX)
+								-- ชุดถัดไปยาวแค่ไหนดูจากพลังที่เหลือตอนนั้น ไม่ใช่สุ่มตัวเลขตาย
+								-- วัดจริง: คนชกเป็นชุดแล้วหยุดพัก พลังตอนชกลูกสุดท้ายของชุดอยู่ราว 51
+								volleyMax = volleySize(cd.Stamina.Value)
 								-- ตอนปิดแมท (โควตาอีกฝ่ายครบแล้ว) ไม่พักเลย: วัดจริงผู้ชนะชกแค่ 1.2 หมัด/วิ เพราะพักเป็นชุด
 								-- กินเวลาไป 1 ใน 3 ของแมท 289 วิ
-							if s.human and (not closing) and (not chaining) and (not rushAll) then
-									restUntil = now + REST_MIN + math.random() * (REST_MAX - REST_MIN)
+								if s.human and (not closing) and (not chaining) and (not rushAll) then
+									restUntil = now + (REST_MIN + math.random() * (REST_MAX - REST_MIN)) * pace
 								end
 							end
 						end
@@ -1040,6 +1241,19 @@ local function runMatch(s)
 		rec.matches = rec.matches + 1
 		-- เลขแมทสำหรับประวัติต้องไม่รีเซ็ตตอน reload (rec.matches รีเซ็ต)
 		rec.done = (rec.done or 0) + 1
+		-- เกมจ่ายกล่องเฉพาะแมทที่ดูเป็นการชกจริง ถ้าจบแมทแล้วไม่มีกล่อง = ต้องเห็นใน log ทันทีว่าทำไม
+		if not got then
+			rec.missed = rec.missed + 1
+			note(string.format(
+				"no crate within %ds after match %d (total %d/%d paid) | %ds, we T%s L%s rate %s, opp %s | กล่องที่มาช้าจะนับในแมทถัดไป ดูเวลาจริงที่ _G.__boxer.crate.log",
+				REWARD_WAIT,
+				rec.done,
+				(rec.rewards or 0),
+				rec.done,
+				math.floor(os.clock() - matchAt),
+				tostring(rec.thrown), tostring(rec.landed), tostring(rec.myRate), tostring(rec.opp)
+			))
+		end
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		rec.phase = "done"
@@ -1070,9 +1284,26 @@ end
 
 -- ติด hook ก่อนเข้าวงหลัก ไม่งั้นกล่องที่โผล่ระหว่างรอคิวหรือระหว่างชกแมทถัดไปจะหลุดการนับ
 crateHook()
+fpsBoost()
+
+-- ข้ามเซิร์ฟเวอร์เพื่อไปหาแมทใหม่: Teleport ไป PlaceId เดิม = Roblox สุ่มเซิร์ฟอื่นให้ (ใช้ในเซิร์ฟที่ไม่มีใครชก)
+-- โลกใหม่ลบ script ในหน่วยความจำทิ้งหมด แต่ autoexec/farm_boot จะปลุกกลับมาเองและอ่านค่าจาก garnfarm/cfg.txt คืน
+-- (ทดสอบจริงรอบนี้: บังคับ teleport จอ dog แล้วฟาร์มกลับไปชกต่อเองพร้อมค่าเดิม)
+local function hopServer(why)
+	local ok, err = pcall(function()
+		return game:GetService("TeleportService"):Teleport(game.PlaceId, pl)
+	end)
+	rec.hops = rec.hops + 1
+	rec.phase = "hopping"
+	rec.status = "hopping: " .. why
+	note(string.format("jump to a new server (%s) hops=%d ok=%s %s",
+		why, rec.hops, tostring(ok), tostring(err):sub(1, 90)))
+	return ok
+end
 
 -- วงหลัก: Start Farm ปิด = หยุดทันทีพร้อมคืนการควบคุม, จบแมทแล้วดู Requeue ว่าจะขึ้นชกแมทใหม่ไหม
 local armed = true
+local miss = 0 -- จำนวนรอบติดต่อกันที่เดินไปเบาะแล้วยังไม่มีแมท
 while alive() do
 	if farm.farmOn == false then
 		handsOff()
@@ -1086,18 +1317,29 @@ while alive() do
 		rec.status = "one-match-only"
 		task.wait(POLL_WAIT)
 	else
-		local finished = runMatch(settings())
+		local s = settings()
+		local finished = runMatch(s)
 		handsOff()
 		if alive() then
 			if finished then
+				miss = 0
 				armed = (farm.requeue ~= false)
+			else
+				miss += 1
+				-- เซิร์ฟนี้ไม่มีคนขึ้นเวทีเลย = ไล่หาเซิร์ฟใหม่เอง (เฉพาะโหมดชกกับคนอื่น กันโหมด 2 บัญชีกระเด็นจากกัน)
+				if s.hop and s.solo and miss >= s.hopAfter and (rec.status == "no-match" or rec.status == "no-pad") then
+					if hopServer(miss .. " idle tries, last " .. tostring(rec.status)) then
+						break
+					end
+					miss = 0
+				end
 			end
 			task.wait(if finished then BETWEEN_MATCH else BACKOFF)
 		end
 	end
 end
 -- reaching here means a newer copy replaced this one, so leave the shared controls to it
-if rec.gen == myGen then
+if rec.gen == myGen and rec.phase ~= "hopping" then
 	handsOff()
 	rec.phase = "exit"
 end

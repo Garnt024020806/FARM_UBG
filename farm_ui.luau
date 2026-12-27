@@ -19,17 +19,22 @@ _G.__farm = cfg
 local DEFAULTS = {
 	farmOn = true,
 	requeue = true,
-	winner = "dog498765320",
+	-- ค่าเริ่มต้นต้องจบแมทแล้วได้กล่องสุ่มทุกครั้ง = ชกกับคนอื่นในเซิร์ฟจริง ไม่ตั้งผู้ชนะ ไม่จัดฉาก
+	-- (ถ้าจะจับคู่ชกกับบัญชีตัวเอง 2 เครื่อง: ปิด "ชกกับคนอื่นในเซิฟ" แล้วเลือกผู้ชนะเอง)
+	winner = "none",
 	loserKd = 1,
 	easeMul = 2,
 	loserHeavy = true,
 	humanOn = true,
 	fastOn = false,
 	lockOn = false,
-	solo = false,
+	solo = true,
+	ringNearest = true,
+	hopOn = true,
 	retreatOn = true,
 	punchRange = 6.5,
 	fireGap = 0.30,
+	punchRate = 0.7,
 	ringId = 1,
 	m1 = true,
 	guardOn = true,
@@ -63,11 +68,43 @@ local window = Rayfield:CreateWindow({
 	configuration = { autoSave = true, autoLoad = true, fileName = "GarnFarm_" .. pl.Name },
 })
 
+local saving = true
 STATE.onCleanup(function()
 	_G.__farmUI = nil
+	saving = false
 	pcall(function()
 		window:Unload()
 	end)
+end)
+
+-- เซฟค่าลงไฟล์ garnfarm/cfg.txt ทุก 2 วิที่ค่าเปลี่ยน
+-- เพราะโดนเปลี่ยนเซิร์ฟเวอร์ทีไร _G หายทั้งก้อน boxer_auto จะอ่านไฟล์นี้กลับตอนรันแบบไม่มีเมนู
+-- (ถ้า executor ไม่มี writefile ก็ข้ามไป ใช้เมนูเหมือนเดิม)
+local CFG_FILE = "garnfarm/cfg.txt"
+local lastSaved = ""
+
+local function cfgText()
+	local out = {}
+	for k, v in pairs(cfg) do
+		if type(v) ~= "table" then
+			out[#out + 1] = k .. "=" .. tostring(v)
+		end
+	end
+	table.sort(out)
+	return table.concat(out, "\n")
+end
+
+task.spawn(function()
+	while saving do
+		task.wait(2)
+		if type(writefile) == "function" then
+			local txt = cfgText()
+			if txt ~= lastSaved then
+				lastSaved = txt
+				pcall(writefile, CFG_FILE, txt)
+			end
+		end
+	end
 end)
 
 -- ทางลัดสำหรับ script/ทดสอบ: _G.__farmUI:Get("FarmOn") อ่านค่า, _G.__farmUI.Flags.FarmOn:Set(false) สลับสวิตช์
@@ -253,6 +290,18 @@ farmTab:CreateSlider({
 	end,
 })
 farmTab:CreateSlider({
+	name = "หมัด/วินาทีเฉลี่ย",
+	description = "ชกเป็นชุดแล้วพักให้ความถี่เฉลี่ยเท่านี้ | คนจริงวัดได้ 0.67-0.69 ตั้ง 0.7 | ต่ำกว่า 0.5 ไม่ได้ เพราะต้องยืนเฉยนานเกิน ไม่ดูเป็นคน",
+	flag = "PunchRate",
+	range = { 0.5, 1 },
+	increment = 0.05,
+	suffix = " หมัด/วิ",
+	value = cfg.punchRate,
+	callback = function(v)
+		cfg.punchRate = v
+	end,
+})
+farmTab:CreateSlider({
 	name = "เลขเวที",
 	flag = "RingId",
 	range = { 1, 4 },
@@ -260,6 +309,25 @@ farmTab:CreateSlider({
 	value = cfg.ringId,
 	callback = function(v)
 		cfg.ringId = v
+	end,
+})
+farmTab:CreateToggle({
+	name = "เดินไปเวทีที่ใกล้ที่สุด",
+	description = "เปิด = ทุกรอบที่จะขึ้นเวที วัดระยะจากตัวละครจริงแล้วเลือกเวทีที่ใกล้สุด (ข้ามช่อง เลขเวที) | ปิด = ใช้ช่อง เลขเวที เหมือนเดิมเป๊ะ | ในเซิร์ฟจริงมี 13 เวที ทั้งที่เมนูนี้เลือกได้แค่ 1-4",
+	flag = "RingNearest",
+	value = cfg.ringNearest,
+	callback = function(on)
+		cfg.ringNearest = on
+	end,
+})
+
+farmTab:CreateToggle({
+	name = "เซิร์ฟไม่มีคนชก ให้ข้ามเซิร์ฟเอง",
+	description = "เปิด (ค่าเริ่มต้น) = เดินหาแมทไม่สำเร็จ 2 รอบติด (รอบละรอ 180 วิ) จะ Teleport ไปเซิร์ฟอื่นเอง แล้วฟาร์มกลับมาทำงานต่อเอง | ปิด = นั่งรออยู่ในเซิร์ฟเดิม | ใช้ได้เฉพาะโหมด ชกกับคนอื่นในเซิฟ ถ้าปิดสวิตช์นั้นอยู่จะข้ามเซิร์ฟให้ไม่ได้ (โหมด 2 บัญชีต้องอยู่เซิร์ฟเดียวกัน)",
+	flag = "HopOn",
+	value = cfg.hopOn,
+	callback = function(on)
+		cfg.hopOn = on
 	end,
 })
 
@@ -486,7 +554,7 @@ while STATE.alive() do
 	))
 	local lines = {}
 	for _, src in ipairs({
-		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "prize", "opp" } },
+		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "done", "missed", "hops", "prize", "opp" } },
 		{ "quest", q, { "phase", "status", "claims", "cash" } },
 		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
 	}) do

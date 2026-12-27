@@ -168,7 +168,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.27"
+rec.ver = "v1.28"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -311,8 +311,15 @@ end
 -- เปิดเอฟเฟกต์: เฉลี่ย 32-37 FPS + มีเฟรมช้าเกิน 0.3 วินาที 7-12 ครั้งต่อ 240 เฟรม
 -- ปิดเอฟเฟกต์: เฉลี่ย 44-50 FPS + เหลือ 0-6 ครั้ง (ค่ามัธยฐานเท่ากัน 62 เพราะชนเพดาน 60 ของเกม)
 -- ที่ลองเปลี่ยนวิธีเรนเดอร์ (ShadowMap -> Compatibility) ด้วย ไม่ได้อะไรเพิ่ม จึงไม่ใส่
+-- ที่ลองแล้วไม่ช่วย: ลดคุณภาพภาพเป็น Level01 (29 -> 23 FPS), ตั้งเพดานเฟรมเป็น 240 (เท่าเดิม 41)
 -- ปิดแค่ภาพ ไม่แตะตัวเลขที่เกมใช้อ่านผล ยังชกและนับกล่องเหมือนเดิม
 local function fpsBoost()
+	-- FRM = ตัวที่เกมลดความละเอียดภาพให้อัตโนมัติเพื่อให้ตัวเลขเฟรมดูดี
+	-- ปิดแล้วภาพนิ่งขึ้นจริง วัดเทียบตอนเปิด/ปิดบนเครื่องเดียวกัน: dog 25.6 -> 28.4 FPS, lion 35.6 -> 41.1 FPS
+	-- ใช้ pcall เพราะ executor บางตัว/มือถือไม่มีค่านี้ ตั้งตรง ๆ แล้ว script หยุดรัน
+	pcall(function()
+		settings().Rendering.EnableFRM = false
+	end)
 	for _, inst in ipairs(workspace:GetDescendants()) do
 		killFx(inst)
 	end

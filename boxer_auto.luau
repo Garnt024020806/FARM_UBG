@@ -168,7 +168,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.28"
+rec.ver = "v1.29"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -740,7 +740,9 @@ end
 -- วัดจริง: กล่องมาตอนหน้า MatchResults เปิด (ราว +59 วิหลังกดจบแมท) แต่หน้าต่างรอมันมีแค่ 10 วิ
 -- จึงตัดสินแมทที่ค้างไว้ทีหลัง ในรอบถัดไปของ loop หลัก (ท้ายไฟล์) = ได้นับกล่องที่มาช้า
 -- โดยไม่ต้องยืนรอให้เสียเวลาชกแมทต่อไป
-local CRATE_GRACE = 150 -- วินาทีที่ยังนับว่ากล่องของแมทก่อนหน้าอาจโผล่มาทัน
+local CRATE_GRACE = 240 -- วินาทีที่ยังนับว่ากล่องของแมทก่อนหน้าอาจโผล่มาทัน
+-- วัดจริง: กล่องมาช้าสุดที่ +205 วิ (lion) และ 150 เคยตัดสิน dog เป็น NO-CRATE ที่ +151 วิ
+-- รอบที่ตัดสินคือต้น loop หลัก ซึ่งหนึ่งรอบ = หนึ่งแมท (90-230 วิ) เพดานจึงต้องกว้างกว่าเวลารอกล่องจริง
 local function settleLate()
 	local p = rec.pending
 	if not p then
@@ -838,6 +840,7 @@ local function runMatch(s)
 		return false
 	end
 	rec.phase = "fight"
+	rec.status = "boxing" -- เดิมช่องนี้ค้างค่าจากเฟสก่อน (เห็น status=farm-off ทั้งที่กำลังชก)
 	local myKD0 = crs.Knockdowns.Value
 	local oppStats0 = oppStatsOf(crs)
 	local oppKD0 = (oppStats0 and oppStats0.Knockdowns.Value) or 0

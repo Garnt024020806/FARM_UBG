@@ -168,7 +168,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.26"
+rec.ver = "v1.27"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -200,6 +200,24 @@ local function note(msg)
 	if #rec.log > 60 then
 		table.remove(rec.log, 1)
 	end
+end
+
+-- สถิติในหน่วยความจำหายหมดทุกครั้งที่เปลี่ยนเซิร์ฟหรือปิดเกม (ซึ่งตอนนี้อัตราข้ามเซิร์ฟบ่อยพอตัว)
+-- จึงเขียนเก็บลงไฟล์ใน workspace ของ executor ด้วย แยกไฟล์ต่อบัญชี กันหลายจอเขียนทับบรรทัดของกันและกัน
+-- อ่านย้อนหลัง: นับบรรทัด PAID เทียบ NO-CRATE ใน garnfarm/stats_<ชื่อ>.txt
+local function logLine(tag, msg)
+	if type(appendfile) ~= "function" then
+		return
+	end
+	pcall(appendfile, "garnfarm/stats_" .. pl.Name .. ".txt",
+		string.format("%s %-5s %s\n", os.date("%m-%d %H:%M:%S"), tag, msg))
+end
+
+-- phase == "boot" มีเฉพาะตอน DataModel ใหม่ (เซิร์ฟใหม่/รีสตาร์ต) = จุดที่ค่าในหน่วยความจำเริ่มใหม่
+if rec.phase == "boot" then
+	logLine("BOOT", string.format("ver=%s job=%s players=%d cfgFile=%s solo=%s hop=%s",
+		tostring(rec.ver), tostring(game.JobId):sub(1, 8), #game.Players:GetPlayers(),
+		tostring(farm.__fromFile == true), tostring(farm.solo == true), tostring(farm.hopOn ~= false)))
 end
 
 -- The game drives locomotion from Controls:GetMoveVector() every frame, so Humanoid:MoveTo is
@@ -728,6 +746,7 @@ local function settleLate()
 		if waited >= CRATE_GRACE then
 			rec.pending = nil
 			note("crate hook unavailable, match " .. tostring(p.n) .. " not judged")
+			logLine("MATCH", string.format("#%d UNMEASURED no crate hook %s", p.n, p.snap or "-"))
 		end
 		return
 	end
@@ -737,6 +756,7 @@ local function settleLate()
 		rec.prizes = (rec.prizes or 0) + 1
 		store.credited = hook.n
 		note(string.format("late crate for match %d (+%ds) -> paid %d/%d", p.n, waited, (rec.rewards or 0), rec.done))
+		logLine("MATCH", string.format("#%d PAID-LATE +%ds %s prize %s", p.n, waited, p.snap or "-", tostring(hook.prize)))
 	elseif waited >= CRATE_GRACE then
 		rec.pending = nil
 		rec.missed = rec.missed + 1
@@ -745,6 +765,7 @@ local function settleLate()
 			waited, p.n, (rec.rewards or 0), rec.done,
 			tostring(rec.thrown), tostring(rec.landed), tostring(rec.myRate), tostring(rec.opp)
 		))
+		logLine("MATCH", string.format("#%d NO-CRATE +%ds %s", p.n, waited, p.snap or "-"))
 	end
 end
 
@@ -1279,12 +1300,19 @@ local function runMatch(s)
 		-- เลขแมทสำหรับประวัติต้องไม่รีเซ็ตตอน reload (rec.matches รีเซ็ต)
 		rec.done = (rec.done or 0) + 1
 		-- จบแมทแล้วไม่เห็นกล่องใน 10 วิ ไม่ได้แปลว่าไม่ได้กล่อง (กล่องมักมาช้า) → ค้างไว้ให้ settleLate ตัดสิน
-		if not got then
-			local hook = store.crate
-			rec.pending = {n = rec.done, at = os.clock(), seen = (hook and hook.n) or 0}
-		end
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
+		-- Snapshot ของแมทนี้ เก็บไว้เขียนไฟล์ตอนตัดสิน (ตอนนั้น rec จะเป็นตัวเลขของแมทใหม่ไปแล้ว)
+		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss",
+			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
+			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec))
+		if got then
+			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
+				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))
+		else
+			local hook = store.crate
+			rec.pending = {n = rec.done, at = os.clock(), seen = (hook and hook.n) or 0, snap = snap}
+		end
 		rec.phase = "done"
 		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s | %s",
 			rec.done, mmss(rec.lastSec), tostring(rec.score),
@@ -1319,6 +1347,8 @@ fpsBoost()
 -- โลกใหม่ลบ script ในหน่วยความจำทิ้งหมด แต่ autoexec/farm_boot จะปลุกกลับมาเองและอ่านค่าจาก garnfarm/cfg.txt คืน
 -- (ทดสอบจริงรอบนี้: บังคับ teleport จอ dog แล้วฟาร์มกลับไปชกต่อเองพร้อมค่าเดิม)
 local function hopServer(why)
+	-- เขียนก่อน teleport เพราะ VM อาจถูกลบทิ้งกลางคำสั่ง ตัวเลขในหน่วยความจำจะหายพร้อมเซิร์ฟเก่า
+	logLine("HOP", string.format("hops=%d %s job=%s", (rec.hops or 0) + 1, why, tostring(game.JobId):sub(1, 8)))
 	local ok, err = pcall(function()
 		return game:GetService("TeleportService"):Teleport(game.PlaceId, pl)
 	end)

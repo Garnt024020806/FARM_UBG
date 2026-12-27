@@ -168,7 +168,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.25"
+rec.ver = "v1.26"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -667,6 +667,7 @@ local function crateHook()
 	eh.CreateCrateEffect = h.fn
 	store.crate = h
 	store.credited = 0 -- hook เริ่มนับใหม่ ตัวนับที่บันทึกไว้ก็ต้องเริ่มใหม่ด้วย
+	rec.pending = nil -- แมทที่ค้างตัดสินใช้อัตรานับเก่าเทียบไม่ได้แล้ว ปล่อยไปเลย
 	return h
 end
 
@@ -709,6 +710,42 @@ local function collectReward()
 		rec.prize = "none"
 	end
 	return got
+end
+
+-- วัดจริง: กล่องมาตอนหน้า MatchResults เปิด (ราว +59 วิหลังกดจบแมท) แต่หน้าต่างรอมันมีแค่ 10 วิ
+-- จึงตัดสินแมทที่ค้างไว้ทีหลัง ในรอบถัดไปของ loop หลัก (ท้ายไฟล์) = ได้นับกล่องที่มาช้า
+-- โดยไม่ต้องยืนรอให้เสียเวลาชกแมทต่อไป
+local CRATE_GRACE = 150 -- วินาทีที่ยังนับว่ากล่องของแมทก่อนหน้าอาจโผล่มาทัน
+local function settleLate()
+	local p = rec.pending
+	if not p then
+		return
+	end
+	local hook = store.crate
+	local waited = math.floor(os.clock() - p.at)
+	if not hook then
+		-- ไม่มี hook = วัดไม่ได้ ไม่ไปโทษเกมว่าไม่จ่ายกล่อง
+		if waited >= CRATE_GRACE then
+			rec.pending = nil
+			note("crate hook unavailable, match " .. tostring(p.n) .. " not judged")
+		end
+		return
+	end
+	if hook.n > (p.seen or 0) then
+		rec.pending = nil
+		rec.rewards = (rec.rewards or 0) + 1
+		rec.prizes = (rec.prizes or 0) + 1
+		store.credited = hook.n
+		note(string.format("late crate for match %d (+%ds) -> paid %d/%d", p.n, waited, (rec.rewards or 0), rec.done))
+	elseif waited >= CRATE_GRACE then
+		rec.pending = nil
+		rec.missed = rec.missed + 1
+		note(string.format(
+			"NO crate %ds after match %d (total %d/%d paid) | we T%s L%s rate %s, opp %s | ดูเวลาจริงที่ _G.__boxer.crate.log",
+			waited, p.n, (rec.rewards or 0), rec.done,
+			tostring(rec.thrown), tostring(rec.landed), tostring(rec.myRate), tostring(rec.opp)
+		))
+	end
 end
 
 -- ชื่อสไตล์หมัดของแต่ละคน (เกมเก็บไว้ที่ States/<ชื่อ>/PlayerData/Style) ใช้เขียน log ว่าสไตล์ไหนไวเกิน
@@ -1241,18 +1278,10 @@ local function runMatch(s)
 		rec.matches = rec.matches + 1
 		-- เลขแมทสำหรับประวัติต้องไม่รีเซ็ตตอน reload (rec.matches รีเซ็ต)
 		rec.done = (rec.done or 0) + 1
-		-- เกมจ่ายกล่องเฉพาะแมทที่ดูเป็นการชกจริง ถ้าจบแมทแล้วไม่มีกล่อง = ต้องเห็นใน log ทันทีว่าทำไม
+		-- จบแมทแล้วไม่เห็นกล่องใน 10 วิ ไม่ได้แปลว่าไม่ได้กล่อง (กล่องมักมาช้า) → ค้างไว้ให้ settleLate ตัดสิน
 		if not got then
-			rec.missed = rec.missed + 1
-			note(string.format(
-				"no crate within %ds after match %d (total %d/%d paid) | %ds, we T%s L%s rate %s, opp %s | กล่องที่มาช้าจะนับในแมทถัดไป ดูเวลาจริงที่ _G.__boxer.crate.log",
-				REWARD_WAIT,
-				rec.done,
-				(rec.rewards or 0),
-				rec.done,
-				math.floor(os.clock() - matchAt),
-				tostring(rec.thrown), tostring(rec.landed), tostring(rec.myRate), tostring(rec.opp)
-			))
+			local hook = store.crate
+			rec.pending = {n = rec.done, at = os.clock(), seen = (hook and hook.n) or 0}
 		end
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
@@ -1317,6 +1346,7 @@ while alive() do
 		rec.status = "one-match-only"
 		task.wait(POLL_WAIT)
 	else
+		settleLate()
 		local s = settings()
 		local finished = runMatch(s)
 		handsOff()

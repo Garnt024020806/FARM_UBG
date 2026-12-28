@@ -21,6 +21,7 @@ local FILES = { "anti_afk.luau", "quest_autoclaim.luau", "farm_ui.luau", "boxer_
 local G = getgenv()
 
 if game.PlaceId ~= PLACE then
+	warn("[farm boot] ยังไม่ได้อยู่ในเกม Ultimate Boxing (PlaceId " .. PLACE .. ") ต้องเข้าเกม Ultimate Boxing ก่อนแล้วค่อยวางลิงก์นี้")
 	return
 end
 

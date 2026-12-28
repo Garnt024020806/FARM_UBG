@@ -4,6 +4,207 @@
 `farm_boot.luau` มีเลขแยก (`BOOT_VER`) เพราะมันเป็นคนดึงไฟล์อื่นมา
 
 ## 2026-12-29
+- `boxer_auto.luau` v1.37 + `farm_ui.luau` — **รอหมัดเขาแล้ว Dash เข้าหน้าต่าง Perfect Dodge แล้วสวนทันที +
+  ลูกเปิดชุดเป็นหมัดหลอก + เกต "ตีไม่ถึง" + ต่องานเร่ง FPS ในฟังก์ชันเดิม (ส่งพร้อมตัวนับ ยังไม่อ้างว่าดีขึ้น)**
+  - วัดสดจอ GARNT 40 วิระหว่างชก (หมัดเขาเข้า 21 ลูก, หน้าต่างหลบ 7 ครั้ง): `IncomingDodgeOpens`/`IncomingDodgeCloses`
+    (ฐาน os.clock) กว้าง **0.121-0.143 วิ ค่ากลาง 0.131** และเกมเขียนค่านี้ไว้ล่วงหน้า 0.2-0.5 นาทีก่อนหมัดถึง
+    = มีเวลาพอกด Dash นำ จึงใช้ `DASH_LEAD` 0.1 ตัวเดิม
+  - **ฐานเวลาคนละนาฬิกา** (สาเหตุที่เกตเวลาพังเงียบ ๆ ได้ง่ายที่สุด): `Punching`, `LandTime`,
+    `LocalPendingHitUntil`/`LocalPendingHitTime` = เวลาเซิร์ฟเวอร์ (`workspace:GetServerTimeNow()`) ส่วน
+    `TimeForFeint`, `CanRollback`, `LastRollback` = ฐาน `tick()` — วัด `tick() - GetServerTimeNow()` = **25199.2 วิ**
+    (UTC+7) จึงเขียนชื่อฐานไว้ข้างจุดที่เอาค่ามาเทียบทุกครั้ง
+  - **(1) สวนหลังหลบ**: `pdOpen` (boxer_auto.luau:1266) = หน้าต่างเปิด + เราป้อนทิศแล้ว + รอบนี้ยังไม่ได้ใช้
+    → Dash (นับที่ :1301, ลด cooldown จาก `DASH_HUMAN_CD` 2.5 เป็น `DASH_CD` 1.2 เฉพาะรอบนี้) แล้ว `pdStrike` (:1322)
+    ให้สิทธิ์ยิงสวนใน `PD_STRIKE = 0.6` วิ (:152) ผ่าน `strike` (:1387) ซึ่ง **ข้ามเฉพาะหางที่ bot ตั้งเอง**
+    (turtle/rest/guard/yank และย่อ gap เหลือครึ่ง) ยังเคารพ `CanPunch`, `Stunned` ของเรา, พื้น stamina,
+    ระยะที่เกมรับ และยิง remote เดิม `MobileEvents.TryPunch`/`TryDash` = ไม่ข้ามกฎเกมตรงไหนเลย
+  - **ตัดสินว่าหลบรอดยังไง**: `PerfectDodged` กับ `PDStunUntil` ไม่โผล่บนตัวเราเลยใน 40 วิ และ
+    `NoPerfectDodge`/`NotDodgeable`/`PDFrameReduction`/`PerfectDodgeDirection` ไม่มีใน 0/21 ลูก = ยืนยันจาก
+    state ที่ replicate มาไม่ได้ จึงใช้ "เลย `LocalPendingHitUntil` + `PD_JUDGE` 0.4 วิ (:153) แล้ว Health กับ
+    BlockEnergy ไม่ลดจากตอนยิง Dash" — เขียน `shortcut:` ไว้ที่ :1313 ว่าตัวเลขนี้รวมกรณีเขา whiff/เราบล็อกไว้ด้วย
+  - **(2) ลูกเปิดชุดเป็นหมัดเบา**: `openFeint` (:1378) = สวิตช์ feint เปิด + `volley == 0` + เขาไม่ stun/ไม่ยกการ์ด
+    บังคับให้ `heavy` เป็นจริงไม่ได้ (:1379) เพราะหมัดหนักต้องกดค้างจึงไม่มีอะไรให้หลอก ยกเว้นตอนหมัดหนักคุ้มกว่าจริง
+    (เขาล้ม/เขายกการ์ด) ส่วน `TimeForFeint` ของเกมใช้เป็น **ตัวนับเท่านั้น** (`feintDead`/`feintWin` :1356) ยังไม่เป็นเกต
+    เพราะถ้าเกมไม่เขียนค่านี้ให้ สวิตช์หมัดหลอกจะปิดทั้งระบบเงียบ ๆ — รอเลข `fop x/y` ก่อน
+  - **(3) เกต "ตีไม่ถึง"**: `vRad` (:1269) = ความเร็วแนวรัศมีที่นับเองจากผลต่างระยะต่อเวลา เพราะ
+    `CachedDashVelocity` ของเกมเท่าเดิม 21/21 ตัวอย่าง (ค่าค้าง ใช้ไม่ได้) ค่าจริงที่เห็น -32.74 ถึง +1.5 studs/วิ
+    แล้ว `cut` (:1276) = เขาไม่ stun + กำลังถอย + `dist + vRad * FLY_TIME (0.15 วิ, :155) > s.range` = ไม่ยิง
+    นับเป็น stall ชื่อ `short` ครั้งแรกที่เข้าเงื่อนไข (ไม่นับทุก tick)
+  - **แก้ code ตายตั้งแต่ v1.33**: `dodgeRoll` เปลี่ยนไปอ่าน `IsHeavy` (:1216) แทน `LocalIsHeavy` ที่ไม่เคย
+    replicate (0/369 ตัวอย่าง) พร้อมตัวนับ `thr`/`hvy` ใน MATCH เป็นหลักฐานว่าเกตอ่านค่าจริง
+  - ตัวนับใหม่ลงบรรทัด MATCH (:1570) และแท็บ Status: `pd x/y` (Dash ในหน้าต่าง / ตัดสินว่ารอด),
+    `fire` (หมัดที่สวนใน 0.6 วิ), `cut`, `fop x/y` (หมัดหลอก ลูกที่ 2 ของชุดเปิด / ตอนที่ `TimeForFeint` ยังเปิด)
+    ตรวจบนจอจริง 03:57 ว่าสวิตช์ที่เกี่ยวข้องเปิดอยู่: `dashOn=true counterOn=true feintOn=true range=6.5 gap=0.3`
+  - smoke 1 นาทีในแมทจริงบน GARNT: `cut 6`, `fop 1/1`, `pd 0/0` (นาทีนั้นยังไม่มีหน้าต่างหลบ) ไม่มี script error
+  - **ยังไม่วัด**: ผลต่อ knockdown/แมท — จอที่ inject เหลือ 2 จาก 5 และอยู่ job เดียวกัน (`eb0249fa`)
+    `stats_mirror/arms.awk` ตัดแถวที่ชกกันเองทิ้งทั้งหมด → `pd x/y` ต้องวัดกับคนแปลกหน้าหลังก่อน
+  - **FPS ไม่เพิ่มไฟล์**: ร่าง `fps_boost.luau` แยก (snapshot/restore 412 บรรทัด) ถูกลบเพราะงานเดียวกับ
+    `fpsBoost()`/`killFx()` ที่มีตั้งแต่ v1.22 = ของใหม่ถูกต่อเข้าของเดิม และคุมด้วยสวิตช์เดียว
+    "boost FPS" (ค่าเริ่มต้น `fpsOn = true` ใน DEFAULTS) ใช้ **ตั้ง property ไม่ใช่ Destroy()**
+    เพราะโค้ดเกมอาจถือ reference หรือ WaitForChild ของ instance เหล่านั้น = เสี่ยงเสียแมทกับ crate ซึ่งคือเป้าหมายของ farm
+  - **ของที่ขอมาแต่ client นี้ไม่มีให้ลบ (วัดสด)**: ระหว่างชกมี Cloud 0, Light 0, Decal 0 ตัว และ build นี้
+    ตอบ "not a valid member" กับ `Lighting.CloudsEnabled`/`CloudCover`/`CloudDensity`/
+    `EnvironmentSpecularContribution`/`Terrain.DecorativeModelList`/`settings().Rendering.TextureCompressionMode`/
+    `SurfaceAppearance.DetailTexture` → ตั้งค่าทีละบรรทัดผ่าน `set1` (:352) เพราะถ้ารวมใน pcall เดียว
+    บรรทัดแรกที่พังจะปิดงานที่เหลือทั้งบล็อก (เคยเป็นแบบนั้น แล้วได้ผลแค่ GlobalShadows)
+    ของที่ปิดได้จริงจึงเป็น effect 1096 ตัวในฉาก + เงา + หมอก + น้ำ
+  - วัดได้: บรรทัด `FPS now= base= off= boostOn=` ทุก 60 วิ เช่น `03:56:08 now=35 base=32 off=995`,
+    `03:58:22 now=33 base=33 off=293` (off = จำนวน instance ที่ถูกปิด) โดย `base` = วินาทีก่อนวนตั้งค่า scene
+    = ปิดแค่ effect แล้วเท่านั้น แปลว่าเงา+หมอก+น้ำให้ราว +3 ถึง +6% **ตอนรอแมท** ไม่ใช่ตัวเลขระหว่างชก
+    เกณฑ์ตอนชกของ v1.22 (32-37 → 44-50 FPS) ยังเป็นตัวเลขเดิมที่ไม่ได้วัดทับ
+  - deploy: disk pin `boxer_auto.luau` 119225 bytes + `farm_ui.luau` 39167 bytes, `loadstring` ผ่านทั้ง 3 ไฟล์
+    (รวม `farm_boot.luau`), live-reload ที่ GARNT รายงาน `ver=v1.37 phase=walk-to-pad` — จออื่นยังไม่ reload
+    เพราะไม่ได้ inject, `farm_boot.luau` + `Real\autoexec\farm_boot.luau` revert เป็น v1.1/4 ไฟล์แล้ว
+- `farm_ui.luau` — **HUD มุมบนขวาบนจอ: นับโทเคนแต่ละคลัง + lucky crate** (ผู้ใช้ขอไว้)
+  - สร้าง `ScreenGui "GarnHud"` (parent = CoreGui, `ResetOnSpawn=false`, `IgnoreGuiInset=true`)
+    มี TextLabel เดียว `AutomaticSize=Y` กว้าง 180px วางชิดขวาโดยเว้นจากขอบ 196px
+    (leaderboard ของ Roblox อยู่ตรงนั้น วัด `GetCoreGuiEnabled(PlayerList) = true` บน DARK_TOILET 02:57)
+  - ใช้ snapshot เดียวกับแท็บ "กระเป๋า" ไม่ต้องยิง `RequestInventory` ซ้ำ: handler เก็บ `bag.lines`
+    (เรียงแล้ว) + `bag.total` + `bag.counts` ไว้, HUD ตัดคำว่า " TOKEN" ออกจาก label ให้บรรทัดสั้น
+  - **lucky crate ไม่ได้อยู่ใน snapshot** — ขอ InventoryWithGloves ทั้งใบบนจอ dog แล้วเจอตระกูล
+    `CrateToken`(7) `Emote`(1) `StreetCamera`(1) `TempStyleToken`(1) เท่านั้น ไม่มี lucky crate
+    (`Modules.LuckyCrateProducts.Bundles` = One/Five/Twenty เป็น dev product 3725364371/1664699927/3725363778
+    ไม่มีนับใน `workspace.States/<เรา>` และไม่มีใน leaderstats ที่มีแค่ Knockdowns/Streak/Value)
+    จึงอ่านจาก label ที่เกมเขียนเอง `GloveShop/**/Earned` = `"LUCKY CRATES: 0"` (หาด้วย pattern
+    `^LUCKY CRATES:` ไม่ใช่ path ตายตัว เพราะ recursive FindFirstChild ด้วย dotted path หาไม่เจอ
+    และ sibling ชื่อ `Earned` มีหลายตัวที่ข้อความอื่น) cache instance ไว้, หาใหม่ทุก 10 วิเมื่อหลุด
+  - ตำแหน่ง: `IgnoreGuiInset=true` บนจอนี้ทำให้ (0,0) อยู่**เหนือ**ขอบบน viewport ~58 วิ (วัดได้
+    `AbsolutePosition.Y = -52` ทั้งที่ตั้ง offset 6) → ตั้ง offset ย้อนจากค่าที่วัดได้จริง
+    `6 + (6 - AbsolutePosition.Y)` จอ dog/FROZEN/DARK_TOILET/BURNING ลงมาเป็น Y=6 ตรงขอบบน ✓
+  - ไม่ stack ของเก่า: `hudLabel()` ทำลาย `CoreGui.GarnHud` ที่ค้างก่อนสร้าง, `STATE.onCleanup` ทำลาย gui
+    (ต้องมี `local HUD` ไว้ข้างบนสุดก่อน onCleanup ไม่งั้น closure มองไม่เห็น)
+- `farm_boot.luau` + ทั้ง 4 script ถูก copy ไปวางใน `Real\workspace\garnfarm\` (disk pin ชนะ GitHub raw)
+  เพราะผู้ใช้เปิดจอเพิ่มอีก 2 จอ (FROZEN_498765320 pid 89904, DARK_TOILET498765320 pid 94716) ซึ่ง
+  ยังไม่เคยบูต — รัน boot ด้วย `execute-file` (boot มี JobId guard ห้ามใช้ live-reload กับไฟล์นี้)
+  จอ 82124 (ios498765320) หายไปแล้ว `autoexec\` ว่างเปล่า = จอที่เปิดใหม่ต้องบูตมือทุกครั้ง
+- `boxer_auto.luau` v1.36 — **เช็กว่าอยู่เซิร์ฟเดียวกับบัญชีเดียวกันใน rig แล้ว hop หนี (ผู้ใช้ขอ)**
+  - `SELF_NAMES` (boxer_auto.luau:154) = 5 ชื่อบัญชีใน rig + `siblings()` นับคนที่โผล่ใน
+    `game.Players:GetPlayers()` (ไม่นับตัวเอง) เช็คทุกรอบของ main loop **ก่อน** `runMatch`
+    (boxer_auto.luau:1478) เพราะ teleport กลางแมท = ทิ้งแมท + ไม่ได้ crate
+  - ใช้ `hopServer()` เดิม → เขียนบรรทัด `HOP ... sibling <ชื่อ> x<n> job=...` ลง stats ก่อน teleport
+  - เงื่อนไข `s.hop and s.solo` เท่านั้น = โหมด 2 บัญชีที่ตั้งใจอยู่เซิร์ฟเดียวกันไม่โดนผลกระทบ
+  - `SELF_HOP_CD = 30` กัน telefail แล้วลองซ้ำทุก loop
+  - เพิ่ม `thr` (รอบที่เขาเหวี่ยงทั้งแมท) กับ `hvy` (รอบที่เกมบอกว่าลูกนั้นหนัก) ต่อท้าย MATCH snap
+    — ค่า `hvy` จะค้างที่ 0 จนกว่าจะแก้ชื่อ attribute เป็น `IsHeavy` (ดูข้อล่าง) = หลักฐานว่าเกตนี้อ่านค่าจริง
+  - **deploy แล้ว** ที่ BURNING / dog / DARK_TOILET (live-reload `garnfarm/boxer_auto.luau` + `execute-file
+    farm_boot.luau` จาก disk pin) ทำงานจริง: `03:16:52 HOP sibling BURNING_498765320 x3`,
+    `03:16:58 HOP sibling FROZEN_498765320 x2` — 4 บัญชีเดิมอยู่ job `eb0249fa` พร้อมกันหมด
+    (นี่คือสาเหตุที่แถว v1.33b/v1.34 เหลือ n=2 เพราะหายไปชนกันเอง)
+- `boxer_auto.luau` v1.36b — **วัดแล้วว่า hop หนีไม่ได้ผลจริง จึงเปลี่ยนเป็น "ตรวจ + บันทึก" แล้วปิด teleport
+  ไว้หลัง flag `SELF_ESCAPE` (boxer_auto.luau:167)**
+  - hop แล้วกลับมา job เดิมทั้ง 4 จอ: `03:16:52`, `03:18:07`, `03:18:17`, `03:22:03` เป็นบรรทัด
+    `HOP ... sibling ...` แล้ว BOOT ตัวถัดไปยัง `job=eb0249fa` เท่าเดิม (นับได้ 5/5 ครั้งไม่หลุด)
+  - ไม่มีทางเล็งเซิร์ฟอื่นบน client นี้: `Instance.new('TeleportOptions')` ไม่มี
+    `ShouldServersNotReuse` / `IgnoreNoTeleportPartner` / `CustomNotificationUrl` (pcall set → "not a valid
+    member") และ API รายชื่อเซิร์ฟตอบ 404 ทุกอันที่ลอง — `games.roblox.com/v1/games/<place>/servers/List/0|1`,
+    `presence.roblox.com/v1/presence/users/<id>/user-presences` (ส่วน `users.roblox.com/v1/users/<id>` = 200
+    แสดงว่า HTTP ออกเน็ตได้ ปกติ, `request`/`HttpGet` มีให้ใช้, `getwebcookie` ไม่มี)
+  - **อยู่รวมกันไม่ได้เสีย crate** นับจากไฟล์ stats: แมทที่ชกกับบัญชีใน rig เอง `PAID` ครบ **12/12**
+    (+0/+1s, prize เดิม `BetterGameReward`) เทียบชกคนนอก 65 PAID + 11 PAID-LATE + 0 ไม่ได้ = เสียแค่
+    แถวเทส ซึ่ง arms.awk ตัดทิ้งอยู่แล้ว → การ hop = จ่าย rejoin (30-60 วิ + เสี่ยง bot ตายแบบ 03:16)
+    แลกกับศูนย์
+  - สิ่งที่ได้จริงตอนนี้: บรรทัด `SIB with <ชื่อ> x<n> players=<n>` / `SIB alone` เขียนตอนจำนวนจอในเซิร์ฟ
+    เปลี่ยน ทุกจอ 03:27-03:29 → BURNING/GARNT/dog `with FROZEN x3`, FROZEN `with GARNT x3`,
+    DARK_TOILET `alone` (job `9d3169d6`) และไม่มีบรรทัด sibling HOP หลัง 03:25 อีก (grep = 0)
+  - กันเหตุร้ายไว้แล้วถ้าเปิด `SELF_ESCAPE` ภายหลัง: ให้ hop เฉพาะคนที่ชื่อเรียงลำดับท้ายสุดของกลุ่ม
+    (`iAmLast`) + ไฟล์ `garnfarm/hop_<บัญชี>.txt` จำ job+เวลา แล้วห้าม hop ซ้ำจาก job เดิมใน 15 นาที
+    และ `Real\autoexec\farm_boot.luau` ถูกเขียนคืนแล้ว (เคยว่าง → จอที่เปิดใหม่ไม่บูตตัวเอง)
+  - deploy: disk pin `Real\workspace\garnfarm\boxer_auto.luau` = 103304 bytes, `loadstring` ผ่าน
+    ("compiles ok len=103304"), live-reload ครบ 5 จอ, ทุกจอรายงาน `BOOT ver=v1.36b`
+- **วัด attribute ของอีกฝ่ายสด (job `opp_attr_probe` 50 วิ/369 ตัวอย่าง, `opp_attr_values` 45 วิ/377,
+  `flag_semantics` 30 วิ/251 บน จอ BURNING ระหว่างชกจริง) — เก็บไว้ใช้ต่อใน v1.37**
+  - **`LocalIsHeavy` ไม่เคย replicate เลย (0/369)** แต่ **`IsHeavy` มีจริง (110/251 tick = 44%)**
+    → เกต "หมัดเขาหนัก" ที่เขียนไว้ตั้งแต่ v1.33 (`dodgeRoll`) และ v1.35 (`yank`/`TRADE_HP`) เป็น code ตาย
+    เรายังหลบหมัดหนักด้วยค่าเบา 75% ทุกลูก และไม่ได้ยั้งหมัดตอนเลือดต่ำเลย — **ตั้งใจไม่แก้ใน v1.36**
+    เพราะเปลี่ยนจังหวะรับหมัด จะทำให้แขน v1.35 อ่านไม่ได้ (ทำเป็น TODO(v1.37) ที่ boxer_auto.luau:1107)
+  - `Punching` บนตัวละครเขาเป็น **timestamp ไม่ใช่ bool** (ค้าง ~0.6 วิหลังหมัดออก) การเช็ค `~= nil`
+    ที่ใช้อยู่จึงตรงความหมายพอดี และ tick ที่มีอยู่ = 76 เท่ากับ tick ที่
+    `Modules.Combat.CounterWindow.IsOpen(ochar)` คืนจริง = 76 → หน้าต่างแลกหมัดเป็นของเกมที่เกมเปิดเอง
+  - `KnockedDown` **ไม่ใช่ bool** เป็น tally (≠0 ตลอด 251/251) ถ้าเอามาเป็นเกต "เขาล้มอยู่" จะกลายเป็น
+    ห้ามชกตลอด → ไม่ใช้, ยืนยันอ่าน `CharacterData.Stunned` ตามเดิม
+  - ตัวเลขอื่นที่อ่านได้ (ยังไม่ใช้): `CurrentPunch` = ลำดับหมัดในคอมโบ (1 = 297, 2 = 80 tick),
+    `AttackingHand` (ขวา 42/51 tick ที่หมัดเขากำลังจะถึงเรา), `LandTime`, `DashInvulnerable` (9/377),
+    `StunnedUntil`, `SuperStunned`, `LastPerfectDodged`, `MatchKD`
+  - `cd.Opponent.Value` เป็นได้ทั้ง Player และ Model (`workspace.Live/<name>`) ต้องใช้
+    `opp:IsA("Model") and opp or opp.Character` ไม่งั้น error "Character is not a valid member of Model"
+
+- `boxer_auto.luau` v1.35 — **เลิกยั้งหมัดทุกครั้งที่อีกฝ่ายเหวี่ยง เหลือยั้งเฉพาะหมัดหนักตอนเราเลือดต่ำ**
+  - หลักฐาน (probe เก่า 417 หน้าต่าง `phase=fight` คัดเฉพาะหน้าต่างที่อีกฝ่ายชก ≥0.4 ลูก/วิ แล้วแยกชั้น
+    ตามความถี่หมัดของเขา เพื่อกำจัดตัวปนเปที่เรามักหยุดชกเพราะเขาชกเยอะอยู่แล้ว):
+
+    | ชั้นอีกฝ่าย | เวลาที่เราหยุดยั้ง | หมัดเราลง | โดนเขา land/วิ |
+    |---|---|---|---|
+    | เหวี่ยงน้อย | <8% | 52.5% | 0.47 |
+    | เหวี่ยงน้อย | >25% | 41.3% | 0.59 |
+    | เหวี่ยงมาก | <8% | 38.4% | 0.98 |
+    | เหวี่ยงมาก | >25% | **25.5%** | **1.09** |
+
+    = การหยุดชกไม่ได้ทำให้โดนหมัดน้อยลง (0.98 → 1.09 ซ้ำยังมากขึ้น) แต่ทำ output หายไปราว 1/3
+  - gate เดิมคือ `(not threat)` ใน `due` และ `threat` เป็นจริงทุก tick ที่มีหมัดเขากำลังจะถึง
+    = ช่วงที่คนจริง "ยอมแลก" ถูก bot ตัดทิ้งทั้งช่วง (วัด stall สดจอ dog 02:44: `threat 29%`)
+  - still ในกรอบเกม: การชกสวนตอนอีกฝ่ายเหวี่ยงคือ input ที่คนกดจริง (มี `CounterWindow.IsOpen` +
+    `rec.counters` ใช้อยู่แล้ว) ยังยกการ์ด/ยัง dash ตามเงื่อนไขเดิมทุกประการ (`threat` ตัวเก่า
+    ยังใช้ตัดสินใจ `sendBlock(true)` และ `wantDash`) แค่ไม่ได้สิทธิ์บล็อกการชกอีกต่อ
+  - แก้: เพิ่ม `threatHeavy` (อ่าน attribute `LocalIsHeavy` บนตัวละครอีกฝ่ายตอนเห็นเขาเริ่มเหวี่ยงลูกใหม่
+    — attribute replicate ต่างจากโฟลเดอร์ Occupied) กับค่าใหม่ `local yank = threat and threatHeavy
+    and เลือดเรา < TRADE_HP (30%)` แล้วให้ `due`/`stallWhy` ใช้ `yank` แทน `threat`
+    เลือดต่ำกว่า 30% ยังยั้งเหมือนเดิม = มีเบรกกันเราโดนน็อคเองคาหน้าต่าง
+  - เพิ่ม `tradeP` ต่อท้ายแถว MATCH (นับหมัดที่ยิงตอน `threat` เป็นจริง) ไว้พิสูจน์ว่ากลไกทำงาน ไม่ใช่ดวง
+    คล้าย `stunP` ของ v1.33
+  - **แก้วิธีวัดไปด้วย**: `rec.thrown/landed/pw` เดิมอัปเดตเฉพาะทุก 8 วินาที (RATE_WIN) ทำให้หางแมท
+    หายไปสูงสุด 8 วิ ซึ่งเป็นช่วงปิดแมทที่ชกหนักที่สุด = ตัวเลข T/L/P และ "KD/100หมัดหนัก" ของทุกแถว
+    ก่อนหน้าต่ำเกินจริง ตอนนี้เขียนทุก tick บรรทัด snap ไม่เปลี่ยน form
+  - ข้ามอะไรไป: ไม่แตะ `turtle` (หน้าต่าง 0.5 วิหลังเราโดน = stall อันดับสอง 18-27%) เพราะยังไม่แยก
+    ว่ามันต่างจาก `threat` จริงไหม, ไม่ปรับ `M2_CHANCE`/`STAM_BACK`, ยังไม่ได้ตรวจ `SpecialHeavy`
+  - ⚠ ตัวเลขเก่าใช้เทียบ KD/แมทกับความยาวแมทได้ แต่ **เทียบ L/T กับ P ข้ามเส้น 02:46 ไม่ได้**
+    เพราะฝั่ง v1.35 นับสดกว่า (P สูงขึ้นเองโดยไม่ใช่ผลของการแลกหมัด)
+- `boxer_auto.luau` v1.34 — **เลิกพักเป็นชุดในโหมด solo** (เลเวอร์ถัดไป วัดจาก stall สด ไม่ใช่เดา)
+  - วัดกลางแมทจริง 02:24 จอ dog: `rest 35% busy 18% stam 17% turtle 10% guard 5%` (ไม่มี `far`/`threat` เลย)
+    = เวลาแมทมากที่สุดหายไปกับการพักทุก `volleyMax` ลูก ไม่ใช่การรอหลบหรือระยะไกล
+  - ของเดิม `:1295` ข้ามการพักเฉพาะตอน `closing`/`chaining`/`rushAll` ซึ่งจริง=false ทั้งหมดในแขนที่รันอยู่
+    (solo, `fastOn=false`, ไม่มีผู้ชนะที่ตั้งไว้) ตอนนี้เพิ่ม `(not s.solo)`
+  - ไม่แตะ `STAM_BACK 35`: เกณฑ์นี้คือ dash(25)+ลูกที่เพิ่งออก(10) และผู้ใช้ทักเองว่าต่ำเกินแล้วหลบไม่ได้
+    ถ้าแขนนี้ทำให้ `stam` กลายเป็น stall อันดับหนึ่งค่อยลดในขั้นถัดไป
+- **ผลวัดของ v1.33b — แก้ไขเป็นครั้งที่ 2 (คำนวณใหม่ 02:41 ด้วย filter ที่กรองวันที่ด้วย)**
+  คำนวณจาก `stats_mirror\stats_*.txt` ทุกแถวที่ `ease 0s` หลัง 12-29 00:00 เป็น control เดียวกัน:
+
+  | แขน | n | KD/แมท | ความยาวแมท | หมัด/นาที | L/T | หนักลง/แมท | KD/100หนัก |
+  |---|---|---|---|---|---|---|---|
+  | control | 23 | 1.48 | 252s | 30.2 | 0.548 | 31.9 | 4.6 |
+  | v1.33b | 11 | **1.45** | **202s** | **36.3** | 0.457 | 36.2 | 4.0 |
+
+  = ต่อน็อคแล้วชก **ไม่ได้เพิ่ม KD ต่อแมท** (1.45 vs 1.48 = เท่ากัน) แต่แมทสั้นลง 20% และชกถี่ขึ้น
+  → คิดเป็น **KD/ชม. 25.9 เทียบ 21.1 (+23%)** ซึ่งมาจากเวลาปิดที่สั้นลง ไม่ใช่คุณภาพหมัดที่ดีขึ้น
+  (หลักฐานสวน: ความแม่น L/T ตก 0.548 → 0.457 และ KD ต่อ 100 หมัดหนักตก 4.6 → 4.0)
+  `stunP` เฉลี่ย 59/แมท = กลไกทำงานจริง แต่หมัดหนักที่ลงเพิ่มแค่ 31.9 → 36.2 ลูก
+  **หมายเหตุวิธีวัด**: ผมเคยรายงาน +32% KD/แมท จาก 6 แถวแรกที่คัดด้วยสายตา — ผิดสองสาเหตุ
+  (control คนละชุด + ขอบเวลาแขน 02:12-02:31 กลืนแมทที่รันใต้ v1.34 เข้ามา) n=11 ยังเล็กมาก
+  ความคลาดเคลื่อนราว ±30% ยังสรุปอะไรไม่ได้แน่น
+- `boxer_auto.luau` v1.33b — **บั๊กที่เจอตอนวัด: flag ของอีกฝ่ายต้องอ่านจาก `CharacterData` ไม่ใช่ `Occupied`**
+  - v1.33 ตัวแรกอ่าน `oocc.Stunned` แล้วได้ `stunP 0` ทุกแมท (3 แมทแรก 02:02-02:03 = แขนเปล่า ใช้เป็น control ได้
+    แต่ไม่ใช่ผลของ v1.33) วัดสดบนจอที่กำลังชก 7 วิ 113 ตัวอย่าง: `CharacterData.Stunned` เป็น true **55 ครั้ง**
+    ส่วน `Occupied.Stunned` เป็น **0 ครั้ง** = โฟลเดอร์ Occupied ของผู้เล่นคนอื่นไม่ replicate มา client
+  - ผลข้างเคียงสำคัญ: `oppGuarding` (`:1175` ใช้มาตั้งแต่ v1.30) อ่าน `oocc.Blocking` = false ตลอด
+    แปลว่ากฎ "เขายกการ์ดเมื่อไหร่ ให้ต่อย m2" ไม่เคยทำงานจริงแม้แต่ครั้งเดียว ตอนนี้ชี้ไปที่ `ocd.Blocking` แล้ว
+  - เก็บ `oocc` ที่ไม่มี user เหลือไว้ออกจาก `getOpponent` (คืนค่า 3 รายการ)
+  - จอที่วัดซ้ำหลังแก้ (dog vs mgapinsankoto): `ocd.Stunned` จริง **40/65 ตัวอย่าง (62%)** = อีกฝ่ายโดนน็อคค้าง
+    บ่อยกว่าที่ probe เคยเห็น (19% ของ snapshot 8.1 วิ) ต้องระวังว่า v1.33b จะบังคับ m2 เกือบทั้งแมท
+- `boxer_auto.luau` v1.33 — **ถือหน้าต่างที่อีกฝ่ายน็อค** (เป้าใหม่ = knockdown ไม่ใช่กล่อง/ชม.)
+  - หลักฐานจาก probe 215 หน้าต่าง (phase=fight, ทิ้งแถวแรกหลัง `match=` เปลี่ยน): หมัดลงตอน
+    `ost=1` (อีกฝ่าย Stunned) **85.7%** (n=42, รายจอ 89.5/83.3/82.4) เทียบฐาน 50.3% (n=173)
+    และ control 18 แมทที่ไม่ถ่วงจังหวะ (`ease 0s`, v1.31) = **1.39 KD/แมท**, 4.4 KD ต่อ 100 หมัดหนักที่ลง
+    บวกข้อมูลเดิมในไฟล์: หมัดเบา 79 ลูกที่ลง = 0 knockdown, หมัดหนัก 29 ลูก = 1 knockdown
+  - ที่แก้ (4 จุดใน `runMatch`): `oppStunned` อ่านจาก `States/<เขา>/Occupied/Stunned` →
+    `threat` เป็น false ตอนเขาน็อค (เขาเหวี่ยงไม่ได้) + `heavy` บังคับ m2 ตอนเขาน็อค +
+    `due` ข้าม `guardUntil` ตอนเขาน็อค (หางการ์ดรอบก่อน ไม่ใช่กติกาเกม)
+  - ยังอยู่ในกรอบเกม: ยิง `tryPunch:Fire({IsHeavy=...})` ลูกเดียวกับที่เมาส์กด ไม่ได้ข้าม gate
+    `CanPunch`/`Stunned` ของเรา, stamina, หรือระยะที่เกมรับ ตัวเกมเองก็มีเคสนี้ให้ผู้เล่นจริง
+    (`CombatShared` เรียก `GetPunchInfo("FinishAnimationOnOpponentKnockdown")`)
+  - `MATCH` line เพิ่มฟิลด์ `stunP` = จำนวนหมัดที่ยิงตอนอีกฝ่ายน็อค ใช้ตรวจว่ากลไกทำงานจริง
+  - **ข้าม**: `(not oppDashing)` ที่ advisor เสนอ เพราะข้อมูลสวน (อีกฝ่าย Dashing hit 88.9% แต่ n=9)
+    และยังไม่แตะ `punchRange`/stamina gate/stall อื่น
+  - deployment: copy ไฟล์ไป `Real\workspace\garnfarm\boxer_auto.luau` (ดิสก์ชนะเว็บ) เพราะ 3 จอ rejoin
+    ถี่มาก คืนนี้ rejoin 2 รอบแล้ว ถ้าลืมลบไฟล์นี้แขนที่รันหลัง rejoin จะยังเป็น v1.33
 - `farm_ui.luau` — **เพิ่มแท็บ กระเป๋า** โชว์จำนวนโทเคนในกระเป๋า (FROST / HAUNT / HEART TOKEN)
   - ของเดิมดูได้ต้องเปิดร้านถุงมือแท็บ Owned ทีละเครื่อง (3 เครื่อง 3 จอ)
   - ข้อมูลไม่ได้ replicate เป็น attribute/instance ใดๆ จึงอ่านทาง bridge ตัวเกมเอง:

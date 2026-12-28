@@ -48,6 +48,7 @@ local DEFAULTS = {
 	questScan = 15,
 	afkOn = true,
 	afkEvery = 30,
+	fpsOn = true,
 }
 for key, value in pairs(DEFAULTS) do
 	if cfg[key] == nil then
@@ -65,6 +66,8 @@ end
 -- disconnect the bridge listener, and Lua only sees locals declared earlier.
 local BAG_REFRESH = 60
 local bag = { text = "กำลังขอข้อมูลจากเกม...", dataAt = 0, lastReq = 0, ready = false, conn = nil, req = nil }
+-- ของ HUD มุมบนขวา (สร้างทีหลังใน section "Bag") วางไว้ตรงนี้เพราะ onCleanup ต้องมองเห็น
+local HUD = { gui = nil, lbl = nil, text = "", luckyLbl = nil, luckyScanAt = 0 }
 local function requestBag(force)
 	if not bag.ready then
 		return
@@ -104,6 +107,10 @@ STATE.onCleanup(function()
 	saving = false
 	pcall(function()
 		window:Unload()
+		if HUD.gui then
+			HUD.gui:Destroy()
+			HUD.gui, HUD.lbl = nil, nil
+		end
 		if bag.conn then
 			bag.conn:Disconnect()
 			bag.conn = nil
@@ -386,8 +393,9 @@ farmTab:CreateToggle({
 	end,
 })
 farmTab:CreateToggle({
-	name = "dash หลบหมัด",
-	description = "กดหลบตอนหมัดอีกฝ่ายกำลังจะถึง ถ้าเกมบอกทิศที่ต้องหลบ (NeededDirection) จะหลบแบบ perfect",
+	name = "dash หลบหมัด + สวนทันที",
+	description = "รออีกฝ่ายเหวี่ยงก่อน พอเกมเปิดหน้าต่างหลบ (IncomingDodgeOpens/Closes กว้าง ~0.13 วิ) "
+		.. "จะ dash ตามทิศที่เกมบอก แล้วตามด้วยหมัดสวนทันทีไม่ต้องรอจังหวะ",
 	flag = "DashOn",
 	value = cfg.dashOn,
 	callback = function(on)
@@ -405,7 +413,8 @@ farmTab:CreateToggle({
 })
 farmTab:CreateToggle({
 	name = "feint หมัดหลอก",
-	description = "กด m1 แล้วตาม m2 ทันทีตอนหน้าต่างหลอกยังเปิด อีกฝ่ายเห็นเป็น yap แต่ลงเป็นหมัดหนัก",
+	description = "ลูกเปิดชุดใหม่ ๆ เป็น m1 เสมอ (ยกเว้นตอนเขา stun หรือยกการ์ด) แล้วตาม m2 ตอนหน้าต่าง TimeForFeint "
+		.. "ยังเปิดอยู่ อีกฝ่ายเห็นเป็น yap แต่ลงเป็นหมัดหนัก",
 	flag = "FeintOn",
 	value = cfg.feintOn,
 	callback = function(on)
@@ -431,6 +440,20 @@ farmTab:CreateSlider({
 	value = cfg.ultHp,
 	callback = function(v)
 		cfg.ultHp = v
+	end,
+})
+
+-- Boost FPS -----------------------------------------------------------------
+-- ต้องอยู่หลังไฟล์อื่นเพราะ fps_boost.luau ยังไม่ถูกโหลดตอนบรรทัดนี้รัน ค่า default อยู่ใน DEFAULTS ข้างบน
+farmTab:CreateSection({ name = "ภาพ/ความเร็วหน้าต่าง (ไม่เกี่ยวกับการชก)" })
+farmTab:CreateToggle({
+	name = "boost FPS (ลบ effect, แสง, เมฆ, texture)",
+	description = "ลบของกิน GPU ที่ไม่ใช่เกมเพลย์ในหน้าต่างนี้ ผลเฉพาะ client = rejoin แล้วกลับมาปกติ "
+		.. "ของที่ลบไปแล้วคืนไม่ได้ทันที ถ้าภาพมืด/งงให้ปิดสวิตช์แล้ว rejoin ตัวเลข fps เขียนไว้ใน stats_ชื่อ.txt (บรรทัด FPS)",
+	flag = "FpsOn",
+	value = cfg.fpsOn,
+	callback = function(on)
+		cfg.fpsOn = on
 	end,
 })
 
@@ -514,14 +537,19 @@ task.spawn(function()
 					end
 				end
 				local lines = {}
+				local total = 0
 				for crate, c in pairs(counts) do
 					local oki, info = pcall(function()
 						return CTH.GetTokenInfo(crate)
 					end)
 					local label = if oki and type(info) == "table" then tostring(info.DisplayName) else crate
 					lines[#lines + 1] = label .. " x" .. c
+					total += c
 				end
 				table.sort(lines)
+				bag.lines = lines
+				bag.total = total
+				bag.counts = counts
 				return if #lines > 0 then table.concat(lines, "   |   ") else "ยังไม่มีโทเคนในกระเป๋า"
 			end)
 			if okd then
@@ -536,6 +564,87 @@ task.spawn(function()
 		bag.text = "เชื่อมต่อโมดูลกระเป๋าของเกมไม่ได้: " .. tostring(err):sub(1, 140)
 	end
 end)
+
+-- HUD มุมบนขวา -----------------------------------------------------------------
+-- ตัวเลขโทเคนใช้ snapshot เดียวกับแท็บ "กระเป๋า" (ไม่ยิง RequestInventory ซ้ำ) ส่วน lucky crate
+-- อ่านจาก label ของหน้าร้านที่เกมเขียนเอง "LUCKY CRATES: n" — วัดสด 12-29 03:00 จอ dog: snapshot
+-- ทั้งใบมีแค่ CrateToken/Emote/StreetCamera/TempStyleToken ไม่มี lucky crate อยู่ในกระเป๋าเลย
+-- ตำแหน่งเว้นจากขอบขวา 196px เพราะ leaderboard Roblox ยืนตรงนั้น (StarterGui playerList = true)
+local function hudLabel()
+	if HUD.lbl and HUD.lbl.Parent then
+		return HUD.lbl
+	end
+	local core = game:GetService("CoreGui")
+	local stale = core:FindFirstChild("GarnHud")
+	if stale then
+		stale:Destroy()
+	end
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "GarnHud"
+	sg.ResetOnSpawn = false
+	sg.IgnoreGuiInset = true
+	sg.DisplayOrder = 1000
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0, 180, 0, 0)
+	lbl.AutomaticSize = Enum.AutomaticSize.Y
+	lbl.AnchorPoint = Vector2.new(1, 0)
+	lbl.Position = UDim2.new(1, -196, 0, 6)
+	lbl.BackgroundColor3 = Color3.fromRGB(8, 8, 12)
+	lbl.BackgroundTransparency = 0.4
+	lbl.BorderSizePixel = 0
+	lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+	lbl.TextSize = 15
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextYAlignment = Enum.TextYAlignment.Top
+	lbl.Text = "โทเคน: กำลังขอข้อมูลจากเกม..."
+	lbl.Parent = sg
+	sg.Parent = core
+	-- จอนี้เกมซ่อน topbar ทำให้จุด (0,0) ของ ScreenGui อยู่เหนือขอบบน viewport ราว 58px
+	-- (วัดสด CoreGui.GarnHud จอ dog 03:00: AbsolutePosition.Y = -52 ทั้งที่ตั้ง offset 6)
+	-- เลยคำนวณ offset ย้อนจากตำแหน่งที่วัดได้จริง จะได้ติดขอบบน viewport ทุกจอโดยไม่ทับ topbar
+	lbl.Position = UDim2.new(1, -196, 0, 6 + (6 - lbl.AbsolutePosition.Y))
+	HUD.gui, HUD.lbl = sg, lbl
+	return lbl
+end
+
+local function luckyCount()
+	if HUD.luckyLbl and not HUD.luckyLbl.Parent then
+		HUD.luckyLbl = nil
+	end
+	if not HUD.luckyLbl and os.clock() - HUD.luckyScanAt > 10 then
+		HUD.luckyScanAt = os.clock()
+		local pg = pl:FindFirstChildOfClass("PlayerGui")
+		local shop = pg and pg:FindFirstChild("GloveShop", true)
+		for _, d in ipairs(shop and shop:GetDescendants() or {}) do
+			if d:IsA("TextLabel") and d.Text:find("^LUCKY CRATES:") then
+				HUD.luckyLbl = d
+				break
+			end
+		end
+	end
+	if not HUD.luckyLbl then
+		return nil
+	end
+	return tonumber((HUD.luckyLbl.Text:match("(%d+)")))
+end
+
+local function drawHud()
+	local lines = { "โทเคนในกระเป๋า" }
+	for _, l in ipairs(bag.lines or {}) do
+		lines[#lines + 1] = (l:gsub(" TOKEN", ""))
+	end
+	if #lines == 1 then
+		lines[2] = "ยังไม่มีโทเคน"
+	end
+	lines[#lines + 1] = "รวม " .. tostring(bag.total or 0)
+	lines[#lines + 1] = "LUCKY CRATE: " .. tostring(luckyCount() or "-")
+	local t = table.concat(lines, "\n")
+	if t ~= HUD.text then
+		HUD.text = t
+		hudLabel().Text = t
+	end
+end
 
 -- Anti-AFK ------------------------------------------------------------------
 local afkTab = window:CreateTab({ name = "Anti-AFK", icon = 100604009889706 })
@@ -631,11 +740,12 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 		bagLastShown = bagShown
 		bagText:Set(bagShown)
 	end
+	drawHud()
 	local b = (_G.__boxer or {})[pl.Name] or {}
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}
 	nowText:Set(string.format(
-		"farm %s | boxer %s | แมท %s (%s) | เวลาแมทนี้ %s | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
+		"farm %s | boxer %s | แมท %s (%s) | เวลาแมทนี้ %s | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nสวนหลังหลบ %s (ลอง/รอด) ยิงสวน %s ลูก | ตัดเพราะเขาถอย %s | หลอกหลังหมัดเปิด %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
 		if cfg.farmOn then "ON" else "OFF",
 		short(b.ver or "ไม่รัน"),
 		short(b.phase or "-"),
@@ -653,6 +763,12 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 		tostring(b.feints or 0),
 		tostring(b.ults or 0),
 		tostring(b.rewards or 0),
+		-- ตัวนับกลไกใหม่ v1.37: pd = "Dash ในหน้าต่างหลบที่ยังไม่ถูกใช้ / ตัดสินว่าหมัดนั้นไม่โดน"
+		-- (ใช้ Health+BlockEnergy ไม่ลดเป็นหลักฐาน เพราะ PerfectDodged ไม่ replicate) ยิงสวน = หมัดที่จ่ายใน 0.6 วิหลัง Dash
+		short(b.pd or "0/0"),
+		tostring(b.pdFire or 0),
+		tostring(b.cut or 0),
+		short(b.fop or "0/0"),
 		short(q.ver or "ไม่รัน"),
 		tostring(q.claims or 0),
 		tostring(q.cash or "-"),
@@ -663,7 +779,7 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 	))
 	local lines = {}
 	for _, src in ipairs({
-		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "done", "missed", "hops", "prize", "opp" } },
+		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "done", "missed", "hops", "prize", "opp", "stall", "pd", "pdFire", "cut", "fop" } },
 		{ "quest", q, { "phase", "status", "claims", "cash" } },
 		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
 	}) do

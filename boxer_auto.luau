@@ -101,6 +101,8 @@ local HUMAN_RATE = 0.7 -- ค่าเริ่มต้นของสไลเ
 local PACE_MIN = 0.2 -- ตัวคูณเวลาพักต่ำสุด (พักสั้นสุด = 0.24 วิ) ตั้งเผื่อไว้เพราะในเกมจริงมีอย่างอื่นกินเวลา
 local PACE_MAX = 3 -- ตัวคูณเวลาพักสูงสุด กันชกช้าจน stats ไม่ดูเป็นคน
 local M2_CHANCE = 0.25 -- โอกาสสลับหมัดหนักแบบสุ่ม (รวมถึงตอน chain m1 ก็ได้ด้วย)
+-- เลือดเราต่ำกว่านี้ถึงกลับไปยั้งหมัดตอนเขาเหวี่ยง (โดนหนักตอนเลือดน้อย = เราถูกน็อคเอง เสียเวลาทั้งรอบ)
+local TRADE_HP = 30
 -- โหมดนัววัดจริง: เกมรับหมัดได้สูงสุดราว 1.7 ลูก/วินาที เราทำได้เฉลี่ยราว 1.2 ลูก/วินาที
 -- ส่วนที่เสียเวลาจริงคือคนโดนหมัดแล้วยกการ์ดค้าง 1.2 วินาทีไม่ชกกลับ โหมดนัวจึงลดเหลือ 0.5
 local TURTLE_RUSH = 0.5 -- คนที่โดนต่อยจะค้างการ์ดแค่เท่านี้ตอนโหมดนัว (โหมดปกติใช้ HIT_KEEP)
@@ -144,11 +146,32 @@ local FEINT_AFTER = 0.07 -- หลังปล่อยหมัดเบาแ�
 local FEINT_BY = 0.2 -- เกินนี้ถือว่าหมัดเบาจบแล้ว ไม่ใช่หมัดหลอก
 local FEINT_CD = 1.5 -- เว้นระยะระหว่างหมัดหลอก
 local DASH_RANGE = 9 -- ไกลกว่านี้ถือว่าเขาชกไม่ถึงเรา ไม่ต้องเสียพลังหลบ
+-- v1.37 วัดสด 40 วิตอนชกจริง (จอ GARNT: หมัดเขาเข้า 21 ลูก, หน้าต่างหลบ 7 ครั้ง)
+-- หน้าต่างหลบ = IncomingDodgeOpens/Closes ฐานเวลา os.clock กว้าง 0.121-0.143 วิ ค่ากลาง 0.131
+-- และเกมเขียนค่านี้ไว้ล่วงหน้า ~0.2-0.5 วิก่อนหมัดถึง = มีเวลาพอให้กด dash นำ (ใช้ DASH_LEAD ตัวเดิม)
+local PD_STRIKE = 0.6 -- หลบเนียนแล้วสวนภายในเวลานี้ (ข้ามเฉพาะหางการ์ด/การพักที่เราตั้งเอง)
+local PD_JUDGE = 0.4 -- เลยเวลาที่เกม predicted ว่าหมัดจะถึงไปแค่นี้ = ลูกนั้นพ้นไปแล้ว ใช้ตัดสินว่าหลบรอดไหม
+-- เขาถอย/แดชถอยระหว่างที่เราเหวี่ยง = หมัดจะไม่ถึงทั้งที่ตอนกดระยะพอ
+local FLY_TIME = 0.15 -- เวลาหมัดเดินทาง (วินาที) ใช้บวกระยะตอนที่เขาถอยออก
 local REWARD_WAIT = 10 -- รอดูกล่องหลังจบแมทแค่นี้ (กล่องจริงมักมาช้ากว่านี้ collectReward นับต่อให้)
 local SOLO_WAIT = 180 -- โหมดชกกับคนอื่น: รอให้มีคนขึ้นเวทีเดียวกันนานแค่นี้
 -- เซิร์ฟที่ไม่มีคนชกเลย = นั่งรอครบ 180 วิแล้วไม่ได้อะไร ตั้งไว้ว่าพลาดติดต่อกันเท่านี้ครั้งให้ข้ามไปเซิร์ฟใหม่
 -- (Roblox จะสุ่มเซิร์ฟอื่นให้ script ทั้งชุดรีสตาร์ตเองจาก autoexec + ค่าจากไฟล์ cfg.txt)
 local HOP_AFTER = 2
+-- บัญชีเดียวกับ rig นี้: มีไว้บอกว่าตอนนี้อยู่เซิร์ฟเดียวกับจอนอื่น (แถวที่ชกกันเอง arms.awk ตัดทิ้งอยู่แล้ว)
+-- เปิดจอเพิ่มก็ใส่ชื่อต่อท้ายตารางนี้ (โหมด 2 บัญชีที่ตั้งใจชกกันเองไม่โดนกระทบ เพราะเช็คเฉพาะ solo)
+local SELF_NAMES = {
+	BURNING_498765320 = true, GARNT_IOS498765320 = true, dog498765320 = true,
+	FROZEN_498765320 = true, DARK_TOILET498765320 = true,
+}
+local SELF_HOP_CD = 30 -- ถ้า teleport ไม่สำเร็จ จะได้ไม่ลองซ้ำทุก loop
+local SELF_HOP_BACKOFF = 900 -- hop จาก job เดิมซ้ำภายใน 15 นาที = โดนส่งกลับเซิร์ฟเดิม ให้อยู่เฉย ๆ
+-- วัดจริง 2026-12-29 03:16-03:22: hop แล้ว BOOT ยังลง job eb0249fa เดิมทั้ง 4 จอ = Roblox ส่งกลับเซิร์ฟเดิม
+-- และ TeleportOptions ของ client เวอร์ชันนี้ไม่มี ShouldServersNotReuse, API รายชื่อเซิร์ฟ
+-- (games.roblox.com/v1/games/../servers, presence.roblox.com) ตอบ 404 = ไม่มีทางเล็ง job อื่น
+-- แถวที่ชกกันเองก็ได้ crate ปกติ (12/12 บรรทัด PAID +0/+1s) การอยู่รวมกันจึงแค่ทำให้แถวเทสเสีย ไม่ได้เสีย crate
+-- สรุป: เปิด=true จะเสีย rejoin (30-60 วิ + เสี่ยง bot ตายถ้า autoexec ไม่ทัน) แลกกับศูนย์ จึงปิดไว้
+local SELF_ESCAPE = false
 
 local isP1 = (pl.Name == "dog498765320")
 local PAD_NAME = if isP1 then "Pad1" else "Pad2"
@@ -171,7 +194,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.32"
+rec.ver = "v1.37"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -302,12 +325,56 @@ local function paceStep(pace, target, measured)
 end
 
 -- ของที่กินการ์ดตอนมีหลายจอ: ฝนสะเก็ด, รอยเดิน, แสง (เกมสร้างทิ้งไว้จนค้างในฉาก 800+ ตัว)
-local FX = { ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true, PostEffect = true }
-
+-- v1.37 ตามที่ผู้ใช้ขอ "ลบ effect ลบ light ลบ cloud ลบ texture": ใช้วิธีปิด/ตั้งค่า property ไม่ใช่ Destroy
+-- เพราะโค้ดเกมอาจถือ reference หรือ WaitForChild ของพวกนี้ไว้ = เสี่ยงทำลายแมทกับกล่องรางวัลแลกกับภาพ
+-- light/cloud/texture แทบไม่มีให้ปิดบน client นี้ (วัดจริงระหว่างชก: Light 0, Cloud 0, Decal 0, FX 132 ตัว)
+-- จึงเหลือ effect กับเงา/หมอกที่เป็นของจริง ส่วน class อื่นในตารางนี้แค่กันไว้ถ้าเกมสร้างขึ้นมาทีหลัง
+local FX = {
+	ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
+	PostEffect = true, Highlight = true, PointLight = true, SpotLight = true, DirectionalLight = true,
+}
+local fxOff = 0
 local function killFx(inst)
 	if FX[inst.ClassName] and inst.Enabled then
 		inst.Enabled = false
+		fxOff = fxOff + 1
+	elseif inst:IsA("BaseDecal") then -- Decal/WallMountedDecal = texture ที่แปะไว้บนผิวฉาก
+		pcall(function()
+			inst.Transparency = 1
+		end)
 	end
+end
+
+-- ตั้งค่าภาพทีละ property ผ่าน set1 เพราะ client ของ Roblox build นี้ (วัดสด 29 ธ.ค.) ไม่มี
+-- CloudsEnabled / CloudDensity / EnvironmentSpecularContribution / Terrain.DecorativeModelList /
+-- settings().Rendering.TextureCompressionMode / SurfaceAppearance.DetailTexture อยู่แล้ว
+-- ถ้ารวมไว้ใน pcall เดียว บรรทัดแรกที่พังจะทำให้บรรทัดหลังไม่ทำงาน (เคยเป็นแบบนั้น)
+local function set1(obj, prop, val)
+	pcall(function()
+		obj[prop] = val
+	end)
+end
+
+local function boostScene()
+	local li = game:GetService("Lighting")
+	set1(li, "GlobalShadows", false)
+	-- ใน scene มี Cloud เป็น child ของ Lighting = 0 ตัว และ Light = 0 ตัวตอนกำลังชก (วัดจริง)
+	-- เลยไม่มีอะไรให้ลบเรื่องเมฆ/แสงบนเครื่องนี้ เหลือแค่ปิดเงา + หมอก ที่เหลือคือ effect (ดู FX ด้านบน)
+	for _, c in ipairs(li:GetChildren()) do
+		if c:IsA("Atmosphere") then -- หมอกเติมเต็มจอทุกเฟรม = กิน GPU หนักที่สุดอย่างหนึ่ง
+			set1(c, "Density", 0)
+			set1(c, "Haze", 0)
+			set1(c, "Glare", 0)
+		end
+		killFx(c)
+	end
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		killFx(inst)
+	end
+	local t = workspace.Terrain
+	set1(t, "WaterWaveSize", 0)
+	set1(t, "WaterWaveSpeed", 0)
+	set1(t, "WaterTransparency", 1)
 end
 
 -- วัดจริงบนเครื่อง 4 จอ (i5-12400F + GTX 1060, VRAM ใช้ 4888/6144 MB) ตอนแมทกำลังชกบนจอนี้
@@ -328,6 +395,36 @@ local function fpsBoost()
 	end
 	-- เกมสร้างสะเก็ดใหม่ทุกลูกที่โดน = ต้องปิดต่อเนื่อง ไม่งั้นสะสมจนกระตุกเท่าเดิม
 	STATE.connect(workspace.DescendantAdded, killFx)
+	-- นับเฟรมจริง + วนซ้ำเป็นระยะ + เขียนลง stats ให้เทียบเลขได้ (v1.37)
+	-- ของเดิมวัดครั้งเดียวตอนโหลด แล้วไม่รู้ว่าผลยังอยู่ไหม (เกม restore Lighting ผ่าน attribute CachedLighting)
+	local RunService = game:GetService("RunService")
+	local frames, fpsAt = 0, os.clock()
+	local fpsNow, fpsBase, tick = 0, 0, 0
+	STATE.connect(RunService.RenderStepped, function()
+		frames = frames + 1
+	end)
+	task.spawn(function()
+		while alive() do
+			task.wait(1)
+			local now = os.clock()
+			if now - fpsAt >= 1 then
+				fpsNow = math.floor(frames / (now - fpsAt) + 0.5)
+				frames, fpsAt = 0, now
+				tick = tick + 1
+				if tick == 2 then
+					fpsBase = fpsNow -- วินาทีแรกยังไม่ได้แตะ scene = ค่าฐานของจอนี้
+				end
+				-- สวิตช์ fpsOn ในเมนู = ปิดได้เฉพาะการวนตั้งค่าใหม่ (ค่าที่ตั้งไปแล้วคืนไม่ได้ ต้อง rejoin)
+				if farm.fpsOn ~= false and (tick == 2 or tick % 20 == 0) then
+					boostScene()
+				end
+				if tick % 60 == 0 then
+					logLine("FPS", string.format("now=%d base=%d off=%d boostOn=%s", fpsNow, fpsBase, fxOff,
+						tostring(farm.fpsOn ~= false)))
+				end
+			end
+		end
+	end)
 end
 
 local function flat(v)
@@ -364,11 +461,11 @@ end
 
 -- คืน (ตัวละครอีกฝ่าย, HumanoidRootPart, โฟลเดอร์พลังเลือดของเขา, โฟลเดอร์สถานะการชกของเขา)
 -- โฟลเดอร์สถานะอยู่ใน workspace.States เหมือนของเรา ใช้ดูเลือด + พลัง + ว่าเขายกการ์ดอยู่ไหม
--- โดยไม่ต้องเดาค่าอะไรเพิ่ม (เทสต์อ่านได้จริง: Blocking/CanBlock/Punching ของเขามีค่า)
+-- สำคัญ: อ่านจาก CharacterData เท่านั้น Occupied ของผู้เล่นอื่นไม่ replicate มา client (วัดสด 113 ตัวอย่าง = false ทั้งหมด)
 local function getOpponent(cd)
 	local opp = cd and cd.Opponent and cd.Opponent.Value
 	if not opp then
-		return nil, nil, nil, nil
+		return nil, nil, nil
 	end
 	local ochar = opp
 	if not opp:IsA("Model") then
@@ -377,8 +474,7 @@ local function getOpponent(cd)
 	local ohrp = ochar and ochar:FindFirstChild("HumanoidRootPart")
 	local st = ochar and workspace.States:FindFirstChild(ochar.Name)
 	local ocd = st and st:FindFirstChild("CharacterData")
-	local oocc = st and st:FindFirstChild("Occupied")
-	return ochar, ohrp, ocd, oocc
+	return ochar, ohrp, ocd
 end
 
 local function findRing(wantId)
@@ -864,6 +960,19 @@ local function runMatch(s)
 	local ended = false
 	-- แยกเวลาเป็น 2 เฟสไว้ดูว่าแมทไปหนักตรงไหน: ตอนรออีกฝ่ายทำ knockdown ครบ (ease) กับตอนปิดแมท (close)
 	local phaseTime = { ease = 0, close = 0 }
+	-- นับหมัดที่ยิงตอนอีกฝ่ายน็อค (v1.33) ไว้ตรวจว่ากลไกที่แก้ทำงานจริง ไม่ใช่แค่ดวง
+	local stunFire = 0
+	-- นับหมัดที่ยิงตอนที่อีกฝ่ายกำลังเหวี่ยงอยู่ (v1.35) = กลไก "แลกหมัด" ทำงานจริงแค่ไหน
+	local tradeFire = 0
+	-- v1.36 นับรอบที่เขาเหวี่ยง vs รอบที่เกมบอกว่าลูกนั้นหนัก ไว้ proving ว่า gate reads ค่าจริง ไม่ใช่ 0 เงียบ
+	local threatSeen, threatHvy = 0, 0
+	-- v1.37 ลงสนามใหม่ 3 กลไก ต้องนับแยกกันว่าทำงานจริงแค่ไหน (ต่อแมท ดูในบรรทัด MATCH)
+	-- pdTry = dash ในหน้าต่างหลบที่เกมเขียนเอง / pdOk = ผ่าน PD_JUDGE แล้วเลือด+พลังการ์ดไม่ลด
+	-- pdFire = หมัดที่ยิงตอนเพิ่งหลบเนียน (สวนทันที) / cut = ครั้งที่ถูกเกต "ตีไม่ถึง" กันไว้
+	-- fop = หมัดหลอกที่ลูกเปิดชุด / fWin = ในจำนวนนั้นที่เกมยังมี TimeForFeint เปิดอยู่
+	local pdTry, pdOk, pdFire, cutN, fopN, fWinN = 0, 0, 0, 0, 0, 0
+	-- สถานะรอตัดสินว่า dash ลูกเมื่อกี้หลบพ้นไหม (จำค่าตอนยิงไว้เทียบกับตอนหมัดเขาคลี่คลาย)
+	local pdPend
 	local ok, err = pcall(function()
 		local lastFire = 0
 		local lastDash = 0
@@ -881,10 +990,10 @@ local function runMatch(s)
 		local volley, volleyMax = 0, volleySize(100)
 		local restUntil = 0
 		local pace = 1 -- ตัวคูณเวลาพัก ปรับเองทุก RATE_WIN วิให้ความถี่เข้าค่าที่ตั้ง
-		-- จับเวลาว่าแต่ละช่วงหายไปกับการหยุดอะไร (far = ยังไม่เข้าระยะ, rest = พักเป็นชุด/ถอยพัก,
-		-- stam = พลังต่ำกว่าเกณฑ์, threat/turtle/guard = กำลังกันหรือเพิ่งโดน, busy = animation หมัดยังไม่จบ,
-		-- gap = รอจังหวะลูกถัดไป, punch = ชกอยู่) ดูค่าได้ที่ _G.__boxer[ชื่อเรา].stall
-		local STALL = { far = 0, rest = 0, stam = 0, turtle = 0, threat = 0, guard = 0, busy = 0, gap = 0, punch = 0 }
+		-- จับเวลาว่าแต่ละช่วงหายไปกับการหยุดอะไร (far = ยังไม่เข้าระยะ, short = เขาถอยจนหมัดจะไม่ถึง,
+		-- rest = พักเป็นชุด/ถอยพัก, stam = พลังต่ำกว่าเกณฑ์, threat/turtle/guard = กำลังกันหรือเพิ่งโดน,
+		-- busy = animation หมัดยังไม่จบ, gap = รอจังหวะลูกถัดไป, punch = ชกอยู่) ดูค่าได้ที่ _G.__boxer[ชื่อเรา].stall
+		local STALL = { far = 0, short = 0, rest = 0, stam = 0, turtle = 0, threat = 0, guard = 0, busy = 0, gap = 0, punch = 0 }
 		local stallWhy = "punch"
 		local weary, wearyAt = false, 0
 		-- ตรวจจับความไวสไตล์หมัด (Thrown/วินาที) + ช่วงที่ปล่อยให้อีกฝ่ายได้ชก
@@ -895,11 +1004,17 @@ local function runMatch(s)
 		local landedAt, lastLanded, hurtAt, lastHp, lastOppEn, oppUltAt = 0, nil, 0, nil, nil, 0
 		local dodgeRoll = true
 		local threatLive, threatMiss, reactAt = false, false, 0
+		local threatHeavy = false
+		-- ความเร็วที่ระยะระหว่างสองคนเปลี่ยน (บวก = เขาถอยออก) คำนวณจาก position ล้วน
+		-- เพราะ attribute ที่น่าจะใช้ได้ค้างค่าเดิมทั้งแมท (CachedDashVelocity = ค่าเดียวใน 21/21 หมัดที่วัด)
+		local pDist, pClock = nil, 0
+		-- จำหน้าต่างหลบที่เกมเปิดให้ (openAt เป็น ID ของรอบ) กัน dash ซ้ำรอบเดียวกัน + กันนับ pd สองครั้ง
+		local pdKey, pdAt = 0, 0
 		while alive() and farm.farmOn ~= false do
 			installPatch()
 			local cd, occ, _, hrp = getState()
 			if cd and occ and hrp then
-				local ochar, ohrp, ocd, oocc = getOpponent(cd)
+				local ochar, ohrp, ocd = getOpponent(cd)
 				local crs = cd.CurrentRingStats.Value
 				if (not ohrp) or (not crs) then
 					ended = true
@@ -980,6 +1095,11 @@ local function runMatch(s)
 								parts[#parts + 1] = string.format("%s %.0f%%", it.k, it.v / tot * 100)
 							end
 							rec.stall = table.concat(parts, " ")
+							-- ให้เมนู/Status เห็นกลไกใหม่เป็นตัวเลขสด ไม่ใช่ต้องไปอ่านไฟล์ stats
+							rec.pd = string.format("%d/%d", pdTry, pdOk)
+							rec.pdFire = pdFire
+							rec.cut = cutN
+							rec.fop = string.format("%d/%d", fopN, fWinN)
 							for k in pairs(STALL) do
 								STALL[k] = 0
 							end
@@ -1035,6 +1155,9 @@ local function runMatch(s)
 						landedAt = now
 					end
 					lastLanded = myStats.Landed.Value
+					-- v1.35: ตัวนับ T/L/P ต้องสดตอนจบแมท ของเดิมอัปเดตแค่ทุก 8 วินาที หางแมทจึงหายไป
+					-- สูงสุด 8 วิ ซึ่งตรงกับช่วงปิดแมทที่ชกหนักที่สุด = P ต่ำกว่าจริงทุกแถว (KD/100หนักเพี้ยน)
+					rec.thrown, rec.landed, rec.pw = myT, myStats.Landed.Value, myStats.PowerLanded.Value
 					if lastHp and cd.Health.Value < lastHp then
 						hurtAt = now
 					end
@@ -1068,6 +1191,9 @@ local function runMatch(s)
 					local turtle = (now - hurtAt <= (if (rushAll or s.solo) then TURTLE_RUSH else HIT_KEEP)) and (not tired)
 					local me = hrp.Parent
 					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
+					-- วัดสด v1.36: ค่านี้เป็น timestamp ไม่ใช่ bool และจะหายภายใน ~0.6 วิหลังหมัดออก
+					-- จำนวน tick ที่มันมีอยู่ = จำนวน tick ที่ Modules.Combat.CounterWindow.IsOpen(ochar) เปิด (76/76)
+					-- จึงเท่ากับ "หน้าต่างสวนที่เกมอนุญาต" ไม่ใช่ค่าที่เราแต่งเอง
 					local swing = (ochar and ochar:GetAttribute("Punching")) ~= nil
 					-- หมัดที่เขากำลังจะถึงเรา: เกมเขียน LocalPendingHitUntil บนตัวเรา (เวลาฐานเซิร์ฟเวอร์)
 					local incoming = false
@@ -1083,17 +1209,37 @@ local function runMatch(s)
 						threatLive = true
 						reactAt = now + (if s.human then REACT_MIN + math.random() * (REACT_MAX - REACT_MIN) else 0)
 						threatMiss = (s.human and math.random() < MISS_CHANCE) or false
-						-- สุ่มว่าจะหลบหมัดลูกนี้ เบา 75% หนัก 50% (LocalIsHeavy ของอีกฝ่าย ถ้าเกมไม่ sync
-						-- ค่านี้มาให้ จะติดเป็นโหมดเบา 75% ทุก ลูก = ยังทำงานได้ ไม่ error)
-						dodgeRoll = math.random() < (if (ochar and ochar:GetAttribute('LocalIsHeavy')) == true
-							then DODGE_HEAVY else DODGE_LIGHT)
+						-- สุ่มว่าจะหลบหมัดลูกนี้ เบา 75% หนัก 50%
+						-- v1.37 เปลี่ยนจาก LocalIsHeavy เป็น IsHeavy: วัดสด 369 ตัวอย่าง (v1.36) + 21 หมัด (v1.37)
+						-- LocalIsHeavy ไม่โผล่เลยแม้แต่ครั้งเดียว = เกตเก่าตายสนิท ส่วน IsHeavy มีค่าจริง
+						-- ค่า hvy ใน MATCH จะเริ่มไม่ใช่ 0 ตั้งแต่แถวแรกหลังเปลี่ยน = หลักฐานว่าอ่านค่าจริง
+						local oppHeavy = (ochar and ochar:GetAttribute("IsHeavy")) == true
+						dodgeRoll = math.random() < (if oppHeavy then DODGE_HEAVY else DODGE_LIGHT)
+						-- จำไว้ว่าลูกที่เขาเหวี่ยงหนักไหม (ใช้ตัดสินใจแลก/ยั้งหมัด)
+						threatHeavy = oppHeavy
+						threatSeen += 1
+						if threatHeavy then threatHvy += 1 end
 					elseif not rawThreat then
 						threatLive = false
 					end
+					-- อีกฝ่ายน็อค = เหวี่ยงไม่ได้ หน้าต่างนี้หมัดเราลง 85.7% (n=42) เทียบฐาน 50.3% จาก probe
+					-- เกมเองก็รองรับเคสนี้ (CombatShared มี GetPunchInfo("FinishAnimationOnOpponentKnockdown"))
+					-- จึงไม่ถือเป็นการหลุดกรอบ: ยังใช้ tryPunch:Fire ลูกเดียวกับที่เมาส์กด
+					-- ต้องอ่านจาก CharacterData: โฟลเดอร์ Occupied ของผู้เล่นอื่นไม่ replicate มา client เลย
+					-- วัดสด 7 วิ 113 ตัวอย่างตอนชกจริง = CharacterData.Stunned เป็น true 55 ครั้ง, Occupied.Stunned 0 ครั้ง
+					local oppStunned = (ocd and ocd.Stunned.Value) == true
 					-- ตอนอีกฝ่ายหมดพลังเขาชกไม่ได้ ไม่ต้องรอหลบ (tired รวมไว้ที่นี่ = ได้สวนทันที)
 					local threat = threatLive and (not threatMiss) and now >= reactAt and (not tired)
+						and (not oppStunned)
+					-- v1.35: เลิกยั้งหมัดทุกครั้งที่เขาเหวี่ยง เหลือยั้งเฉพาะหมัดหนักตอนที่เราเลือดต่ำ
+					-- เหตุจาก probe เก่า (417 หน้าต่าง fight, แยกชั้นตามความถี่หมัดของเขา): ยั้ง >25% ของหน้าต่าง
+					-- -> หมัดเราลง 25.5% โดน 1.09 ครั้ง/วิ / ไม่ยั้ง -> ลง 38.4% โดน 0.98 ครั้ง/วิ (ฝั่งเขาเหวี่ยงน้อย
+					-- 41.3/0.59 เทียบ 52.5/0.47) = การหยุดชกไม่ได้ช่วยรับหมัดจริง แต่ทำ output หายไป ~1/3
+					-- การแลกหมัดอยู่ในกรอบเกม: คนเล่นกดชกสวนตอนอีกฝ่ายเหวี่ยง (มี CounterWindow รองรับ)
+					local yank = threat and threatHeavy
+						and (100 * cd.Health.Value / math.max(1, cd.MaxHealth.Value) < TRADE_HP)
 					-- ทิศ + หน้าต่างที่เกมขอสำหรับ "หลบเนียน": เขียนไว้บนตัวเราเองตอนหมัดอีกฝ่ายกำลังจะถึง
-					-- เวลาในหน้าต่างนี้เป็นวินาทีเดียวกับ os.clock() (เทสต์แล้ว closeAt อยู่ถัดจาก now ~0.1 วิ)
+					-- เวลาหน้าต่างนี้เป็น os.clock ล้วน (วัดสด 40 วิ 7 หน้าต่าง: กว้าง 0.121-0.143 วิ, เกมเขียนล่วงหน้า ~0.2-0.5 วิ)
 					local openAt = me:GetAttribute("IncomingDodgeOpens")
 					local closeAt = me:GetAttribute("IncomingDodgeCloses")
 					local need = me:GetAttribute("NeededDirection")
@@ -1110,12 +1256,31 @@ local function runMatch(s)
 					-- ต้องเช็คหน้าต่างด้วย เพราะเกมไม่ลบ NeededDirection หลังหมัดจบ ค่าเก่าจะค้างอยู่
 					local inWindow = (type(openAt) == "number") and (type(closeAt) == "number")
 						and now > openAt - DASH_LEAD and now < closeAt
+					-- ท่าบางสไตล์ปิด perfect dodge ของคนโดน (Modules.Combat: หลังโหลดท่าเขียน NoPerfectDodge
+					-- หรือ NotDodgeable=true) หลบตอนนั้นไม่ได้โบนัส เสียพลัง 19 ฟรี
+					-- วัดสด 40 วิ 21 หมัด: ไม่พบสองค่านี้เลย (0/21) = เกตนี้ยังไม่มีผลกับคู่ชกทั่วไป
+					local pdImmune = (ochar and (ochar:GetAttribute("NoPerfectDodge")
+						or ochar:GetAttribute("NotDodgeable"))) == true
+					-- รอบที่ "ควรทุ่มหลบ" จริง = หน้าต่างเกมเปิด + ทิศพร้อม + ยังไม่เคย dash รอบนี้
+					-- ใช้ openAt เป็นรหัสรอบ เพราะแต่ละหมัดได้ค่าไม่ซ้ำ กัน dash ลูกเดียวนับหลายครั้ง
+					local pdOpen = inWindow and (not pdImmune) and dodgeWorld ~= nil and (openAt ~= pdKey)
+					-- ความเร็วที่ระยะระหว่างสองคนเปลี่ยน: บวก = เขาถอยออก, ลบ = เขาเดิน/แดชเข้ามา
+					-- วัด 21 หมัด ได้ตั้งแต่ -32.7 ถึง +1.5 studs/วิ = มี dash เข้า-ออกจริง ไม่ใช่แค่เดิน
+					local vRad = 0
+					if pDist and now - pClock > 0.001 then
+						vRad = (dist - pDist) / (now - pClock)
+					end
+					pDist, pClock = dist, now
+					-- เกต "ตีไม่ถึงแน่ๆ": ระยะตอนนี้ + ระยะที่เขาจะถอยต่อระหว่างหมัดเดินทาง ยังไกลกว่าขอบที่เกมรับได้
+					-- ข้ามตอนเขา stun เพราะตอนนั้นเขาถอยเองไม่ได้ (ระยะที่เปลี่ยน = knockback ไม่ใช่การหนี)
+					local cut = (not oppStunned) and vRad > 0 and (dist + vRad * FLY_TIME) > s.range
 					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้
+					-- หน้าต่าง perfect dodge มีอายุ 0.13 วิ จึงลด cooldown จากโหมดคน (2.5) เหลือค่าปกติเฉพาะรอบนั้น
 					local wantDash = s.dash and (not passive) and (not ultIn) and dodgeRoll
 						and dist <= DASH_RANGE and (inWindow or threat)
 						and (not occ.Dashing.Value) and (not occ.Punching.Value) and (not occ.Stunned.Value)
 						and cd.Stamina.Value >= DASH_STAM
-						and now - lastDash >= (if s.human then DASH_HUMAN_CD else DASH_CD)
+						and now - lastDash >= (if (pdOpen or (not s.human)) then DASH_CD else DASH_HUMAN_CD)
 					if wantDash then
 						-- ทิศ dash มาจาก stick ที่ป้อนอยู่ตอนเกมเริ่ม dash ถ้าป้อนศูนย์จะ ณ ที่เดิมไม่พ้นหมัด
 						-- เลยป้อนค้างไว้ DASH_HOLD วิ ตั้งแต่ก่อนส่งคำสั่ง
@@ -1133,7 +1298,28 @@ local function runMatch(s)
 						if inWindow and dodgeWorld then
 							rec.pdodges = rec.pdodges + 1
 						end
+						if pdOpen then
+							pdKey = openAt
+							pdAt = now
+							pdTry = pdTry + 1
+							-- เกมเขียน LocalPendingHitUntil (เวลาฐานเซิร์ฟเวอร์) ทับทุกลูกใหม่
+							-- จำค่าเลือด+พลังการ์ดตอนนั้นไว้เทียบตอนลูกนี้คลี่คลาย = ตัดสินว่าเป็น perfect dodge ไหม
+							if type(hitUntil) == "number" then
+								pdPend = { deadline = hitUntil, hp = cd.Health.Value, en = cd.BlockEnergy.Value }
+							end
+						end
 					end
+					-- ตัดสินรอบที่รอไว้: เลย deadline ที่เกม predicted แล้วเลือดไม่ลด พลังการ์ดไม่ลด = ไม่โดน
+					-- shortcut: ใช้เลือด/พลังการ์ดไม่ลดเป็นตัววัด รวมกรณีเขา whiff/โดนบล็อกกับ perfect dodge เข้าด้วยกัน,
+					-- ถ้าต้องการแยกให้ชัดต้องหา attribute ยืนยัน (PerfectDodged/PDStunUntil วัดสด 40 วิ = ไม่โผล่เลย)
+					if pdPend and workspace:GetServerTimeNow() > pdPend.deadline + PD_JUDGE then
+						if cd.Health.Value >= pdPend.hp and cd.BlockEnergy.Value >= pdPend.en then
+							pdOk = pdOk + 1
+						end
+						pdPend = nil
+					end
+					-- หลังหลบเนียนให้สวนทันที (ผู้ใช้ขอ): เกมมี CounterWindow + คนเล่นกดชกตาม dodge จริง
+					local pdStrike = pdAt > 0 and now - pdAt <= PD_STRIKE
 					if now < dodgeUntil and dodgeVec then
 						MOVE = dodgeVec
 					elseif cd.CanWalk.Value and not cd.Cutscene.Value and dist > 0.05 then
@@ -1158,14 +1344,22 @@ local function runMatch(s)
 					local gapBase = if (iWin or chaining or tired or rushAll) then math.min(s.gap, WIN_GAP)
 						elseif easing then s.gap * easeMul else s.gap
 					-- สวนหมัด: ส่งทันทีที่อีกฝ่ายกำลังเหวี่ยงและหน้าต่างสวนของเขายังเปิด ไม่ต้องรอจังหวะ gap
-					local counter = s.counter and (not passive) and swing and canPunch and dist <= s.range
-						and CounterWindow.IsOpen(ochar)
+					-- v1.37 เพิ่มเส้นทางที่สอง: หลังหลบเนียน (pdStrike) ให้สวนเลย ยังอยู่ในกรอบเกม
+					-- เพราะเกมมี CounterWindow รองรับคนกดชกตามหลัง dodge อยู่แล้ว (ใช้ปุ่มเดียวกับที่คนกด)
+					local counter = (not passive) and canPunch and dist <= s.range
+						and ((s.counter and swing and CounterWindow.IsOpen(ochar)) or (s.dash and pdStrike))
 					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
 					local since = now - lastFire
+					-- เกมเขียนเส้นตายของหมัดหลอกไว้บนตัวเราเอง (TimeForFeint ฐาน tick() วัดสด ≈ tick()+0.45)
+					-- v1.37 ใช้เป็น "หลักฐาน" ว่าหน้าต่างที่เรายิงยังเปิดอยู่จริง ไม่ใช่เกต ยังไม่เกตเพราะ
+					-- สไตล์บางแบบอาจไม่เขียนค่านี้เลย = จะปิดหมัดหลอกทั้งระบบ (นับไว้ดูใน MATCH: fWin/fop)
+					local feintDead = me:GetAttribute("TimeForFeint")
+					local feintWin = (type(feintDead) == "number") and feintDead > tick()
 					local feint = s.feint and (not passive) and (not easing) and dist <= s.range and occ.Punching.Value
 						and (not occ.Stunned.Value) and (not occ.Dashing.Value)
 						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
-					local oppGuarding = (oocc and oocc.Blocking.Value) == true
+					-- ของเดิมอ่านจาก Occupied ซึ่งไม่ replicate สำหรับผู้เล่นอื่น = เงื่อนไขนี้ false ตลอด (m2 ไม่เคยถูกเลือกเพราะเขายกการ์ด)
+					local oppGuarding = (ocd and ocd.Blocking.Value) == true
 					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
 					-- บวกอีกข้อ: ฝ่ายที่ต้องทำ knockdown ให้ครบโควตา ต่อยหนักตั้งแต่ต้น เพราะหมัดเบา
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
@@ -1178,23 +1372,37 @@ local function runMatch(s)
 					-- เปิดชุดด้วย M1 (v1.32 เดิม `volley == 0` บังคับ m2 เป็นลูกแรก): การกด m2 ต้องค้าง
 					-- HEAVY_HOLD และบรรทัด 1270 บังคับจังหวะลูกถัดไปอย่างน้อย HEAVY_HOLD*2 = ลูกแรกหนัก
 					-- ทำให้ทั้งชุดออกตัวช้า + animation ยาวกว่าจะถึงอีกฝ่าย เปลี่ยนไปเก็บ m2 ไว้ลูกที่ 2/4 ของชุด
-					local heavy = ((not easing) or s.solo) and (oppGuarding or (not s.m1) or (pick and s.loserHeavy and not iWin)
+					-- v1.37 ลูกแรกของชุดต้องเป็นหมัดเบา (ผู้ใช้ขอ "หมัดหลอกตอนเปิดหมัดครั้งแรก")
+					-- เพราะหมัดหลอกคือ m1 ที่ตามด้วย m2 ตอน animation ยังวิ่ง ถ้าลูกเปิดเป็น m2 เลยจะไม่มีอะไรให้หลอก
+					-- ยกเว้นตอนที่ m2 มีค่ากว่าชัดเจน: เขา stun (หมัดลง 85.7%) หรือเขายกการ์ดรอ (m2 เจาะการ์ด)
+					local openFeint = s.feint and volley == 0 and (not oppStunned) and (not oppGuarding)
+					local heavy = (not openFeint) and ((not easing) or s.solo) and (oppStunned or oppGuarding or (not s.m1)
+						or (pick and s.loserHeavy and not iWin)
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
-					local due = dist <= s.range and (not weary) and (not lowStam) and (not passive) and (not threat) and (not turtle) and now >= releaseAt
-						and now >= guardUntil and now >= restUntil
-						and (feint or (canPunch and now - lastFire >= (if counter then nextGap * 0.5 else nextGap)))
+					-- เขายกการ์ดค้างอยู่ก็ชกต่อได้ถ้าอีกฝ่ายน็อค (guardUntil คือหางการ์ดรอบก่อน ไม่ใช่กติกาเกม)
+					-- strike = เพิ่งสวน/เพิ่งหลบเนียนมา ข้ามเฉพาะหางที่ระบบของเราเองตั้งไว้ (turtle/rest/guard/yank/gap)
+					-- ยังเคารพสิ่งที่เกมบังคับ: CanPunch, stamina, ระยะ และจังหวะปล่อยหมัดหนักที่กดค้างอยู่
+					local strike = counter or pdStrike
+					local due = dist <= s.range and (not cut) and (not weary) and (not lowStam) and (not passive)
+						and now >= releaseAt and (strike or ((not yank) and (not turtle) and now >= restUntil))
+						and (strike or oppStunned or now >= guardUntil)
+						and (feint or (canPunch and now - lastFire >= (if strike then nextGap * 0.5 else nextGap)))
 					-- บันทึกเหตุผลที่รอบนี้ไม่ได้ชก (เรียงจากเหตุที่เจอบ่อยสุด) ไว้เทียบกับเป้าความถี่
 					if due then
 						stallWhy = "punch"
 					elseif dist > s.range then
 						stallWhy = "far"
+					elseif cut then
+						-- นับเป็นครั้ง ไม่ใช่ต่อ tick: เทียบกับ thr/punches แล้วรู้ว่าเกตนี้ตัดoutput เท่าไร
+						if stallWhy ~= "short" then cutN = cutN + 1 end
+						stallWhy = "short"
 					elseif weary or now < restUntil then
 						stallWhy = "rest"
 					elseif lowStam then
 						stallWhy = "stam"
-					elseif threat then
+					elseif yank then
 						stallWhy = "threat"
 					elseif turtle then
 						stallWhy = "turtle"
@@ -1251,6 +1459,12 @@ local function runMatch(s)
 							-- หมัดหลอกคือหมัดหนักที่ส่งตอน animation เบายังไม่จบ
 							local isHeavy = feint or heavy
 							tryPunch:Fire({ IsHeavy = isHeavy })
+							if oppStunned then
+								stunFire = stunFire + 1
+							end
+							if threat then
+								tradeFire = tradeFire + 1
+							end
 							if isHeavy then
 								releaseAt = now + HEAVY_HOLD
 							end
@@ -1259,6 +1473,15 @@ local function runMatch(s)
 							if feint then
 								lastFeint = now
 								rec.feints = rec.feints + 1
+								-- volley ยังไม่ได้ +1 ตอนนี้ = ค่าเดิม: 1 หมายความว่า m1 ลูกเปิดชุดยิงไปแล้วลูกเดียว
+								-- (คือหมัดหลอกของลูกเปิดตามที่ผู้ใช้ขอ) นับคู่กับ fWin ว่าหน้าต่างเกมยังเปิดอยู่ไหม
+								if volley == 1 then
+									fopN = fopN + 1
+									if feintWin then fWinN = fWinN + 1 end
+								end
+							end
+							if pdStrike then
+								pdFire = pdFire + 1
 							end
 							if counter then
 								rec.counters = rec.counters + 1
@@ -1278,7 +1501,10 @@ local function runMatch(s)
 								volleyMax = volleySize(cd.Stamina.Value)
 								-- ตอนปิดแมท (โควตาอีกฝ่ายครบแล้ว) ไม่พักเลย: วัดจริงผู้ชนะชกแค่ 1.2 หมัด/วิ เพราะพักเป็นชุด
 								-- กินเวลาไป 1 ใน 3 ของแมท 289 วิ
-								if s.human and (not closing) and (not chaining) and (not rushAll) then
+								-- v1.34 ใช้กับ solo ด้วย: วัดสดกลางแมท (02:24 จอ dog) stall = rest 35% busy 18% stam 17%
+								-- turtle 10% guard 5% = เวลาของแมทหายไปกับการพักเป็นชุดมากที่สุด การฟื้นพลังยังถูกคุม
+								-- อยู่ด้วย `lowStam` (หยุดชก) และ `weary` (ถอยออก) ไม่ใช่ไม่มีอะไรคุม
+								if s.human and (not s.solo) and (not closing) and (not chaining) and (not rushAll) then
 									restUntil = now + (REST_MIN + math.random() * (REST_MAX - REST_MIN)) * pace
 								end
 							end
@@ -1335,9 +1561,11 @@ local function runMatch(s)
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		-- Snapshot ของแมทนี้ เก็บไว้เขียนไฟล์ตอนตัดสิน (ตอนนั้น rec จะเป็นตัวเลขของแมทใหม่ไปแล้ว)
-		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss",
+		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s cut %s fop %s/%s",
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
-			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec))
+			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
+			tostring(stunFire), tostring(tradeFire), tostring(threatSeen), tostring(threatHvy),
+			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(cutN), tostring(fopN), tostring(fWinN))
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))
@@ -1392,9 +1620,50 @@ local function hopServer(why)
 	return ok
 end
 
+-- มีบัญชีเดียวกันอยู่ในเซิร์ฟนี้กี่คน + ชื่อที่เจอ + เราเป็นคนชื่อท้ายสุดของกลุ่มไหม
+-- ให้เฉพาะคนชื่อท้ายสุดหนี: ถ้าทุกคน hop พร้อมกัน = ทุกจอ rejoin พร้อมกัน = ว่างทั้ง rig
+local function siblings()
+	local n, who, maxName = 0, "?", pl.Name
+	for _, p in game.Players:GetPlayers() do
+		if SELF_NAMES[p.Name] and p.Name ~= pl.Name then
+			n += 1
+			who = p.Name
+			if p.Name > maxName then
+				maxName = p.Name
+			end
+		end
+	end
+	return n, who, (maxName == pl.Name)
+end
+
+-- ทุก hop = teleport = rejoin = ลบ VM ทั้งก้อน (ถ้ากลับมาเจอ job เดิม = Roblox ส่งกลับเซิร์ฟเดิม
+-- ซึ่งเจอจริงรอบ 03:16: hop แล้ว 4 จอยังอยู่ job eb0249fa เหมือนเดิม) จึงจำ job+เวลาไว้บนไฟล์
+-- ว่าจะไม่ลองซ้ำจาก job เดิมภายใน 15 นาที
+local HOPFILE = "garnfarm/hop_" .. pl.Name .. ".txt"
+local function hoppedFromThisJob()
+	if type(readfile) ~= "function" then
+		return false
+	end
+	local ok, txt = pcall(readfile, HOPFILE)
+	if not ok or type(txt) ~= "string" then
+		return false
+	end
+	local at = tonumber(txt:match("^(%d+)")) or 0
+	local job = txt:match("|(%S+)") or ""
+	return job == tostring(game.JobId) and (os.time() - at) < SELF_HOP_BACKOFF
+end
+local function markHop()
+	if type(writefile) ~= "function" then
+		return
+	end
+	pcall(writefile, HOPFILE, tostring(os.time()) .. "|" .. tostring(game.JobId))
+end
+
 -- วงหลัก: Start Farm ปิด = หยุดทันทีพร้อมคืนการควบคุม, จบแมทแล้วดู Requeue ว่าจะขึ้นชกแมทใหม่ไหม
 local armed = true
 local miss = 0 -- จำนวนรอบติดต่อกันที่เดินไปเบาะแล้วยังไม่มีแมท
+local lastSelfHop = -SELF_HOP_CD
+local lastSibN = -1 -- จำนวนจอรวมกันครั้งที่เขียนบรรทัด SIB ล่าสุด (เขียนเฉพาะตอนเปลี่ยน)
 while alive() do
 	if farm.farmOn == false then
 		handsOff()
@@ -1410,6 +1679,26 @@ while alive() do
 	else
 		settleLate()
 		local s = settings()
+		-- เช็คก่อนขึ้นชกว่าอยู่เซิร์ฟเดียวกับบัญชีเดียวกันไหม (กลางแมท teleport = ทิ้งแมท+ไม่ได้ crate)
+		-- บรรทัด SIB ในไฟล์ stats = หลักฐานว่าตรวจอยู่จริง ส่วนจะหนีหรือดูเฉย ๆ อยู่ที่ SELF_ESCAPE
+		local nSib, sibWho, iAmLast = 0, "?", false
+		if s.hop and s.solo then
+			nSib, sibWho, iAmLast = siblings()
+		end
+		if nSib ~= lastSibN then
+			lastSibN = nSib
+			logLine("SIB", (nSib > 0 and ("with " .. sibWho .. " x" .. nSib) or "alone")
+				.. " players=" .. #game.Players:GetPlayers())
+		end
+		if nSib > 0 and SELF_ESCAPE and iAmLast and os.clock() - lastSelfHop >= SELF_HOP_CD
+			and not hoppedFromThisJob() then
+			-- ให้เฉพาะคนชื่อท้ายสุดของกลุ่มhop: ถ้าทุกคน teleport พร้อมกัน = ทั้ง rig ว่างพร้อมกัน
+			lastSelfHop = os.clock()
+			markHop()
+			if hopServer("sibling " .. sibWho .. " x" .. nSib) then
+				break
+			end
+		end
 		local finished = runMatch(s)
 		handsOff()
 		if alive() then

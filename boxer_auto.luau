@@ -194,7 +194,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.38"
+rec.ver = "v1.39"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -1691,6 +1691,7 @@ local armed = true
 local miss = 0 -- จำนวนรอบติดต่อกันที่เดินไปเบาะแล้วยังไม่มีแมท
 local lastSelfHop = -SELF_HOP_CD
 local lastSibN = -1 -- จำนวนจอรวมกันครั้งที่เขียนบรรทัด SIB ล่าสุด (เขียนเฉพาะตอนเปลี่ยน)
+local hopSameJobLogged = false -- โดนส่งกลับ job เดิมแล้วแจ้งครั้งเดียวพอ อย่า spam note
 while alive() do
 	if farm.farmOn == false then
 		handsOff()
@@ -1736,8 +1737,19 @@ while alive() do
 				miss += 1
 				-- เซิร์ฟนี้ไม่มีคนขึ้นเวทีเลย = ไล่หาเซิร์ฟใหม่เอง (เฉพาะโหมดชกกับคนอื่น กันโหมด 2 บัญชีกระเด็นจากกัน)
 				if s.hop and s.solo and miss >= s.hopAfter and (rec.status == "no-match" or rec.status == "no-pad") then
-					if hopServer(miss .. " idle tries, last " .. tostring(rec.status)) then
-						break
+					-- teleport จาก job ที่เคยส่งเรากลับมาที่เดิมแล้ว = ไม่ได้เซิร์ฟใหม่ ได้แต่ลบ VM ทิ้งทั้งก้อน
+					-- (วัดจริงคืนนี้ GARNT+dog hop 05:07 แล้ว BOOT บรรทัดถัดมายัง job eb0249fa เท่าเดิม ทุก 5-8 นาที
+					-- = เททิ้งคิวบนเวทีที่ยืนอยู่ฟรี ๆ) ใช้เกทเดียวกับทาง sibling ซึ่งกันไว้ตั้งแต่รอบ 03:16 แล้ว
+					if hoppedFromThisJob() then
+						if not hopSameJobLogged then
+							hopSameJobLogged = true
+							note("skip hop: this job already sent us back to itself, staying on the pad")
+						end
+					else
+						markHop() -- จำ job ก่อน teleport จริง เหมือนทาง sibling (VM อาจถูกลบทิ้งกลางคำสั่ง)
+						if hopServer(miss .. " idle tries, last " .. tostring(rec.status)) then
+							break
+						end
 					end
 					miss = 0
 				end

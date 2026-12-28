@@ -971,6 +971,9 @@ local function runMatch(s)
 	-- pdFire = หมัดที่ยิงตอนเพิ่งหลบเนียน (สวนทันที) / cut = ครั้งที่ถูกเกต "ตีไม่ถึง" กันไว้
 	-- fop = หมัดหลอกที่ลูกเปิดชุด / fWin = ในจำนวนนั้นที่เกมยังมี TimeForFeint เปิดอยู่
 	local pdTry, pdOk, pdFire, cutN, fopN, fWinN = 0, 0, 0, 0, 0, 0
+	-- pdb = สิทธิ์สวนหลังหลบเกิดแล้วแต่ยิงไม่ออก นับว่าเกตไหนกิน (นับหน้าต่างละครั้ง)
+	-- สาเหตุที่ต้องมี: จอ GARNT วัดสด pd=1/1 แต่ fire=0 = หลบรอดแล้วหมัดไม่ได้ออกจากมือ
+	local pdBlock, pdLogged = {}, false
 	-- สถานะรอตัดสินว่า dash ลูกเมื่อกี้หลบพ้นไหม (จำค่าตอนยิงไว้เทียบกับตอนหมัดเขาคลี่คลาย)
 	local pdPend
 	local ok, err = pcall(function()
@@ -1301,6 +1304,7 @@ local function runMatch(s)
 						if pdOpen then
 							pdKey = openAt
 							pdAt = now
+							pdLogged = false
 							pdTry = pdTry + 1
 							-- เกมเขียน LocalPendingHitUntil (เวลาฐานเซิร์ฟเวอร์) ทับทุกลูกใหม่
 							-- จำค่าเลือด+พลังการ์ดตอนนั้นไว้เทียบตอนลูกนี้คลี่คลาย = ตัดสินว่าเป็น perfect dodge ไหม
@@ -1412,6 +1416,11 @@ local function runMatch(s)
 						stallWhy = "busy"
 					else
 						stallWhy = "gap"
+					end
+					-- สิทธิ์สวนหลังหลบถูกเกตไหนกิน: บันทึกครั้งแรกของหน้าต่าง (pd>0 แต่ fire=0 ต้องตอบได้ว่าเพราะอะไร)
+					if pdStrike and (not due) and (not pdLogged) then
+						pdLogged = true
+						pdBlock[stallWhy] = (pdBlock[stallWhy] or 0) + 1
 					end
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
 					-- กดตอนเลือดตัวเองเหลือตามที่ตั้ง (ของเดิมดูเลือดอีกฝ่าย = คนโดนรัวไม่ได้กด)
@@ -1561,11 +1570,18 @@ local function runMatch(s)
 		rec.lastSec = math.floor(os.clock() - matchAt)
 		rec.easeSec, rec.closeSec = math.floor(phaseTime.ease), math.floor(phaseTime.close)
 		-- Snapshot ของแมทนี้ เก็บไว้เขียนไฟล์ตอนตัดสิน (ตอนนั้น rec จะเป็นตัวเลขของแมทใหม่ไปแล้ว)
-		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s cut %s fop %s/%s",
+		-- เหตุผลที่ไม่ได้สวนหลังหลบ เรียงชื่อให้อ่านเทียบข้ามแมทได้ง่าย
+		local why = {}
+		for k, v in pairs(pdBlock) do
+			table.insert(why, k .. " x" .. v)
+		end
+		table.sort(why)
+		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s cut %s fop %s/%s pdb %s",
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
 			tostring(stunFire), tostring(tradeFire), tostring(threatSeen), tostring(threatHvy),
-			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(cutN), tostring(fopN), tostring(fWinN))
+			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(cutN), tostring(fopN), tostring(fWinN),
+			if #why > 0 then table.concat(why, ",") else "-")
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))

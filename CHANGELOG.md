@@ -13,28 +13,33 @@
     `LocalPendingHitUntil`/`LocalPendingHitTime` = เวลาเซิร์ฟเวอร์ (`workspace:GetServerTimeNow()`) ส่วน
     `TimeForFeint`, `CanRollback`, `LastRollback` = ฐาน `tick()` — วัด `tick() - GetServerTimeNow()` = **25199.2 วิ**
     (UTC+7) จึงเขียนชื่อฐานไว้ข้างจุดที่เอาค่ามาเทียบทุกครั้ง
-  - **(1) สวนหลังหลบ**: `pdOpen` (boxer_auto.luau:1266) = หน้าต่างเปิด + เราป้อนทิศแล้ว + รอบนี้ยังไม่ได้ใช้
-    → Dash (นับที่ :1301, ลด cooldown จาก `DASH_HUMAN_CD` 2.5 เป็น `DASH_CD` 1.2 เฉพาะรอบนี้) แล้ว `pdStrike` (:1322)
-    ให้สิทธิ์ยิงสวนใน `PD_STRIKE = 0.6` วิ (:152) ผ่าน `strike` (:1387) ซึ่ง **ข้ามเฉพาะหางที่ bot ตั้งเอง**
+  - **(1) สวนหลังหลบ**: `pdOpen` (boxer_auto.luau:1269) = หน้าต่างเปิด + เราป้อนทิศแล้ว + รอบนี้ยังไม่ได้ใช้
+    → Dash (นับที่ :1304, ลด cooldown จาก `DASH_HUMAN_CD` 2.5 เป็น `DASH_CD` 1.2 เฉพาะรอบนี้) แล้ว `pdStrike` (:1326)
+    ให้สิทธิ์ยิงสวนใน `PD_STRIKE = 0.6` วิ (:152) ผ่าน `strike` (:1391) ซึ่ง **ข้ามเฉพาะหางที่ bot ตั้งเอง**
     (turtle/rest/guard/yank และย่อ gap เหลือครึ่ง) ยังเคารพ `CanPunch`, `Stunned` ของเรา, พื้น stamina,
     ระยะที่เกมรับ และยิง remote เดิม `MobileEvents.TryPunch`/`TryDash` = ไม่ข้ามกฎเกมตรงไหนเลย
   - **ตัดสินว่าหลบรอดยังไง**: `PerfectDodged` กับ `PDStunUntil` ไม่โผล่บนตัวเราเลยใน 40 วิ และ
     `NoPerfectDodge`/`NotDodgeable`/`PDFrameReduction`/`PerfectDodgeDirection` ไม่มีใน 0/21 ลูก = ยืนยันจาก
     state ที่ replicate มาไม่ได้ จึงใช้ "เลย `LocalPendingHitUntil` + `PD_JUDGE` 0.4 วิ (:153) แล้ว Health กับ
-    BlockEnergy ไม่ลดจากตอนยิง Dash" — เขียน `shortcut:` ไว้ที่ :1313 ว่าตัวเลขนี้รวมกรณีเขา whiff/เราบล็อกไว้ด้วย
-  - **(2) ลูกเปิดชุดเป็นหมัดเบา**: `openFeint` (:1378) = สวิตช์ feint เปิด + `volley == 0` + เขาไม่ stun/ไม่ยกการ์ด
-    บังคับให้ `heavy` เป็นจริงไม่ได้ (:1379) เพราะหมัดหนักต้องกดค้างจึงไม่มีอะไรให้หลอก ยกเว้นตอนหมัดหนักคุ้มกว่าจริง
-    (เขาล้ม/เขายกการ์ด) ส่วน `TimeForFeint` ของเกมใช้เป็น **ตัวนับเท่านั้น** (`feintDead`/`feintWin` :1356) ยังไม่เป็นเกต
+    BlockEnergy ไม่ลดจากตอนยิง Dash" — เขียน `shortcut:` ไว้ที่ :1317 ว่าตัวเลขนี้รวมกรณีเขา whiff/เราบล็อกไว้ด้วย
+  - **(2) ลูกเปิดชุดเป็นหมัดเบา**: `openFeint` (:1382) = สวิตช์ feint เปิด + `volley == 0` + เขาไม่ stun/ไม่ยกการ์ด
+    บังคับให้ `heavy` เป็นจริงไม่ได้ (:1383) เพราะหมัดหนักต้องกดค้างจึงไม่มีอะไรให้หลอก ยกเว้นตอนหมัดหนักคุ้มกว่าจริง
+    (เขาล้ม/เขายกการ์ด) ส่วน `TimeForFeint` ของเกมใช้เป็น **ตัวนับเท่านั้น** (`feintDead`/`feintWin` :1360) ยังไม่เป็นเกต
     เพราะถ้าเกมไม่เขียนค่านี้ให้ สวิตช์หมัดหลอกจะปิดทั้งระบบเงียบ ๆ — รอเลข `fop x/y` ก่อน
-  - **(3) เกต "ตีไม่ถึง"**: `vRad` (:1269) = ความเร็วแนวรัศมีที่นับเองจากผลต่างระยะต่อเวลา เพราะ
+  - **(3) เกต "ตีไม่ถึง"**: `vRad` (:1272) = ความเร็วแนวรัศมีที่นับเองจากผลต่างระยะต่อเวลา เพราะ
     `CachedDashVelocity` ของเกมเท่าเดิม 21/21 ตัวอย่าง (ค่าค้าง ใช้ไม่ได้) ค่าจริงที่เห็น -32.74 ถึง +1.5 studs/วิ
-    แล้ว `cut` (:1276) = เขาไม่ stun + กำลังถอย + `dist + vRad * FLY_TIME (0.15 วิ, :155) > s.range` = ไม่ยิง
+    แล้ว `cut` (:1279) = เขาไม่ stun + กำลังถอย + `dist + vRad * FLY_TIME (0.15 วิ, :155) > s.range` = ไม่ยิง
     นับเป็น stall ชื่อ `short` ครั้งแรกที่เข้าเงื่อนไข (ไม่นับทุก tick)
-  - **แก้ code ตายตั้งแต่ v1.33**: `dodgeRoll` เปลี่ยนไปอ่าน `IsHeavy` (:1216) แทน `LocalIsHeavy` ที่ไม่เคย
+  - **แก้ code ตายตั้งแต่ v1.33**: `dodgeRoll` เปลี่ยนไปอ่าน `IsHeavy` (:1219) แทน `LocalIsHeavy` ที่ไม่เคย
     replicate (0/369 ตัวอย่าง) พร้อมตัวนับ `thr`/`hvy` ใน MATCH เป็นหลักฐานว่าเกตอ่านค่าจริง
-  - ตัวนับใหม่ลงบรรทัด MATCH (:1570) และแท็บ Status: `pd x/y` (Dash ในหน้าต่าง / ตัดสินว่ารอด),
+  - ตัวนับใหม่ลงบรรทัด MATCH (:1579) และแท็บ Status: `pd x/y` (Dash ในหน้าต่าง / ตัดสินว่ารอด),
     `fire` (หมัดที่สวนใน 0.6 วิ), `cut`, `fop x/y` (หมัดหลอก ลูกที่ 2 ของชุดเปิด / ตอนที่ `TimeForFeint` ยังเปิด)
     ตรวจบนจอจริง 03:57 ว่าสวิตช์ที่เกี่ยวข้องเปิดอยู่: `dashOn=true counterOn=true feintOn=true range=6.5 gap=0.3`
+  - **ของที่ต้องเพิ่มหลังกะเทส (เพราะวัดแล้ว `pd=1/1` แต่ `fire=0`)**: หลบรอดแล้วหมัดไม่ได้ออกจากมือ
+    จึงใส่ `pdb` นับว่าสิทธิ์สวนถูกเกตไหนกิน (หน้าต่างละครั้ง ใช้ `stallWhy` ที่คำนวณไว้แล้ว: :1421)
+    ตัวเลขที่เห็นจากแมทจริง: `dashes 14 pdodges 10 pd 1/1 fire 0 cut 14 fop 2/2`
+    และ `stall busy 45%` (`busy` = `not canPunch`) = ผู้ต้องสงสัยอันดับหนึ่งคือเกมล็อก CanPunch ตอน Dodge
+    ต้องรอ `pdb` จากแมทถัดไปยืนยันก่อนจะแก้ (ยังไม่วัด)
   - smoke 1 นาทีในแมทจริงบน GARNT: `cut 6`, `fop 1/1`, `pd 0/0` (นาทีนั้นยังไม่มีหน้าต่างหลบ) ไม่มี script error
   - **ยังไม่วัด**: ผลต่อ knockdown/แมท — จอที่ inject เหลือ 2 จาก 5 และอยู่ job เดียวกัน (`eb0249fa`)
     `stats_mirror/arms.awk` ตัดแถวที่ชกกันเองทิ้งทั้งหมด → `pd x/y` ต้องวัดกับคนแปลกหน้าหลังก่อน
@@ -52,9 +57,11 @@
     `03:58:22 now=33 base=33 off=293` (off = จำนวน instance ที่ถูกปิด) โดย `base` = วินาทีก่อนวนตั้งค่า scene
     = ปิดแค่ effect แล้วเท่านั้น แปลว่าเงา+หมอก+น้ำให้ราว +3 ถึง +6% **ตอนรอแมท** ไม่ใช่ตัวเลขระหว่างชก
     เกณฑ์ตอนชกของ v1.22 (32-37 → 44-50 FPS) ยังเป็นตัวเลขเดิมที่ไม่ได้วัดทับ
-  - deploy: disk pin `boxer_auto.luau` 119225 bytes + `farm_ui.luau` 39167 bytes, `loadstring` ผ่านทั้ง 3 ไฟล์
-    (รวม `farm_boot.luau`), live-reload ที่ GARNT รายงาน `ver=v1.37 phase=walk-to-pad` — จออื่นยังไม่ reload
-    เพราะไม่ได้ inject, `farm_boot.luau` + `Real\autoexec\farm_boot.luau` revert เป็น v1.1/4 ไฟล์แล้ว
+  - deploy: disk pin `boxer_auto.luau` 120477 bytes + `farm_ui.luau` 39167 bytes, `loadstring` ผ่านทั้ง 3 ไฟล์
+    (รวม `farm_boot.luau`), live-reload ที่ GARNT สองรอบ (รอบแรกช่วงที่ rejoin เองแล้ว boot ดึงจาก disk pin
+    กลับมาเป็น v1.37 = ยืนยัน pin ทำงาน) รายงาน `ver=v1.37 phase=fight` — จออื่นยังไม่ reload เพราะไม่ได้ inject
+    (`list-clients` มีแค่ GARNT กับ dog และทั้งสองอยู่ job `eb0249fa` เดียวกัน),
+    `farm_boot.luau` + `Real\autoexec\farm_boot.luau` revert เป็น v1.1/4 ไฟล์แล้ว
 - `farm_ui.luau` — **HUD มุมบนขวาบนจอ: นับโทเคนแต่ละคลัง + lucky crate** (ผู้ใช้ขอไว้)
   - สร้าง `ScreenGui "GarnHud"` (parent = CoreGui, `ResetOnSpawn=false`, `IgnoreGuiInset=true`)
     มี TextLabel เดียว `AutomaticSize=Y` กว้าง 180px วางชิดขวาโดยเว้นจากขอบ 196px

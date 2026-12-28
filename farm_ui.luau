@@ -5,7 +5,8 @@
 -- still run correctly if this menu is never loaded.
 --
 -- One menu per client. ผู้ชนะ + knockdown ฝ่ายแพ้ ต้องตั้งเหมือนกันทั้งสองบัญชี เพราะ _G แยกกันคนละ process
--- Reload-safe: label farm_ui, cleanup calls window:Unload() so reloading does not stack a second menu.
+-- Reload-safe: label farm_ui, plus a generation number in _G so a copy started by farm_boot also retires
+-- (its label is different, so live-reload alone cannot stop it) and cleanup calls window:Unload().
 
 local pl = game.Players.LocalPlayer
 local players = game:GetService("Players")
@@ -60,6 +61,35 @@ if type(cfg.questSkip) ~= "table" then
 	end
 end
 
+-- Bag state for the "กระเป๋า" tab below. Declared before the cleanup hook because cleanup must
+-- disconnect the bridge listener, and Lua only sees locals declared earlier.
+local BAG_REFRESH = 60
+local bag = { text = "กำลังขอข้อมูลจากเกม...", dataAt = 0, lastReq = 0, ready = false, conn = nil, req = nil }
+local function requestBag(force)
+	if not bag.ready then
+		return
+	end
+	if (not force) and os.clock() - bag.lastReq < BAG_REFRESH then
+		return
+	end
+	bag.lastReq = os.clock()
+	pcall(function()
+		bag.req:Fire("InventoryWithGloves")
+	end)
+end
+
+-- More than one copy of this file can run at once: farm_boot launches it with task.spawn, so a live-reload
+-- under the garnfarm/farm_ui.luau label cannot tear that copy down (different label, its own STATE). The
+-- generation number in _G is shared by every copy in this client, so an older copy leaves its own loop and
+-- the stale window is unloaded here instead of stacking a second menu on screen.
+local myUiGen = (_G.__farmUiGen or 0) + 1
+_G.__farmUiGen = myUiGen
+pcall(function()
+	if _G.__farmUI then
+		_G.__farmUI:Unload()
+	end
+end)
+
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 local window = Rayfield:CreateWindow({
 	name = "Garn Farm",
@@ -74,6 +104,10 @@ STATE.onCleanup(function()
 	saving = false
 	pcall(function()
 		window:Unload()
+		if bag.conn then
+			bag.conn:Disconnect()
+			bag.conn = nil
+		end
 	end)
 end)
 
@@ -436,6 +470,73 @@ for _, name in ipairs(PROTECTED) do
 	})
 end
 
+-- Bag -------------------------------------------------------------------------
+-- The game answers a "RequestInventory" BridgeNet2 bridge call by pushing the whole bag on the
+-- "UpdateInventory" bridge (this is exactly what the shop's Owned tab does). The payload is a
+-- Bitbuffer: int32 item count, then per item a wire name and a UUID. One token is one entry, so
+-- counting entries per crate gives the stack size. Measured live 2026-12-29 on dog498765320:
+-- Jolly2024 = FROST TOKEN x18, Halloween2026 = HAUNT TOKEN x8, Valentines2026 = HEART TOKEN x5.
+-- Only pushes with a1[2] == nil are full snapshots; a1[2] ~= nil is a single-item delta.
+local bagTab = window:CreateTab({ name = "กระเป๋า", icon = 85925158736685 })
+bagTab:CreateSection({ name = "โทเคนในกระเป๋า" })
+local bagText = bagTab:CreateText({ name = "bag", text = bag.text })
+bagTab:CreateButton({
+	name = "อัปเดตตอนนี้",
+	description = "ขอรายการของจากเซิร์ฟใหม่ (เป็นการขอเดียวกับที่แท็บ Owned ของร้านถุงมือทำ)",
+	callback = function()
+		requestBag(true)
+	end,
+})
+
+task.spawn(function()
+	local ok, err = pcall(function()
+		local RS = game:GetService("ReplicatedStorage")
+		local BN = require(game:GetService("ReplicatedFirst"):WaitForChild("BridgeNet2", 10))
+		local BB = require(RS:WaitForChild("Bitbuffer", 10))
+		local CTH = require(RS.Modules:WaitForChild("CrateTokenHelper", 10))
+		bag.req = BN.ReferenceBridge("RequestInventory")
+		bag.conn = BN.ReferenceBridge("UpdateInventory"):Connect(function(a1)
+			if a1[2] ~= nil then
+				return
+			end
+			local okd, res = pcall(function()
+				local b = BB(a1[1])
+				local counts = {}
+				for _ = 1, b.readInt32() do
+					local nm = b.readString()
+					b.readString()
+					local okp, _, crate = pcall(function()
+						return CTH.ParseWireName(nm)
+					end)
+					if okp and crate ~= nil then
+						local key = tostring(crate)
+						counts[key] = (counts[key] or 0) + 1
+					end
+				end
+				local lines = {}
+				for crate, c in pairs(counts) do
+					local oki, info = pcall(function()
+						return CTH.GetTokenInfo(crate)
+					end)
+					local label = if oki and type(info) == "table" then tostring(info.DisplayName) else crate
+					lines[#lines + 1] = label .. " x" .. c
+				end
+				table.sort(lines)
+				return if #lines > 0 then table.concat(lines, "   |   ") else "ยังไม่มีโทเคนในกระเป๋า"
+			end)
+			if okd then
+				bag.text = res
+				bag.dataAt = os.clock()
+			end
+		end)
+		bag.ready = true
+		requestBag(true)
+	end)
+	if not ok then
+		bag.text = "เชื่อมต่อโมดูลกระเป๋าของเกมไม่ได้: " .. tostring(err):sub(1, 140)
+	end
+end)
+
 -- Anti-AFK ------------------------------------------------------------------
 local afkTab = window:CreateTab({ name = "Anti-AFK", icon = 100604009889706 })
 
@@ -515,13 +616,21 @@ window:Navigate(farmTab)
 refit()
 
 local refitLeft = 8
-while STATE.alive() do
+local bagLastShown = ""
+while STATE.alive() and _G.__farmUiGen == myUiGen do
 	-- หน้าจอขยายตัวช้ากว่าตอนสร้างของในเมนู เลยต้องวัดซ้ำอีกพักหนึ่งก่อนปล่อยให้นิ่ง
 	if refitLeft > 0 then
 		refit()
 		refitLeft -= 1
 	end
 	refreshPlayers()
+	-- ของในกระเป๋า: ขอใหม่เองทุก BAG_REFRESH วิ ข้อความในแท็บจะเปลี่ยนเฉพาะตอนข้อมูลเปลี่ยน
+	requestBag()
+	local bagShown = bag.text .. (if bag.dataAt > 0 then "\nข้อมูลเมื่อ " .. os.date("%H:%M:%S") else "")
+	if bagShown ~= bagLastShown then
+		bagLastShown = bagShown
+		bagText:Set(bagShown)
+	end
 	local b = (_G.__boxer or {})[pl.Name] or {}
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}

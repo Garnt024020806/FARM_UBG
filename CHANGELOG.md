@@ -4,6 +4,16 @@
 `farm_boot.luau` มีเลขแยก (`BOOT_VER`) เพราะมันเป็นคนดึงไฟล์อื่นมา
 
 ## 2026-12-29
+- `farm_ui.luau` — **เพิ่มแท็บ กระเป๋า** โชว์จำนวนโทเคนในกระเป๋า (FROST / HAUNT / HEART TOKEN)
+  - ของเดิมดูได้ต้องเปิดร้านถุงมือแท็บ Owned ทีละเครื่อง (3 เครื่อง 3 จอ)
+  - ข้อมูลไม่ได้ replicate เป็น attribute/instance ใดๆ จึงอ่านทาง bridge ตัวเกมเอง:
+    `RequestInventory:Fire("InventoryWithGloves")` แล้วรับที่ `UpdateInventory` เป็น Bitbuffer
+    (`readInt32` = จำนวนรายการ, ต่อรายการ = ชื่อ wire + UUID) โทเคน 1 ใบ = 1 รายการ นับชื่อจึงได้จำนวน
+    `CrateTokenHelper.GetTokenInfo(crate).DisplayName` แปลง crate key เป็นชื่อที่โชว์:
+    `Jolly2024` = FROST, `Halloween2026` = HAUNT, `Valentines2026` = HEART (วัดจริง 12-29 01:15)
+  - ขอใหม่ทุก 60 วิ + ปุ่ม `อัปเดตตอนนี้` แสดงเวลาของข้อมูลด้วยกันเข้าใจผิดว่าล่าสุด
+  - เพิ่ม `_G.__farmUiGen`: copy ที่ `farm_boot` ปล่อยไว้คนละ label กับ live-reload เลยโดน retire ไม่ได้
+    ถ้าไม่ใช้เลขรุ่นนี้เมนูจะซ้อนเป็น 2 หน้าต่างทุกครั้งที่ reload
 - `boxer_auto.luau` v1.32 — **เปิดชุดหมัดด้วย M1 แทน M2**
   - ของเดิม: `heavy` มีเทอม `volley == 0` = ลูกแรกของทุกชุดเป็นหมัดหนักอัตโนมัติ
     (ค่าที่ตั้งไว้แต่แรกเพื่อให้ชุดออกตัวด้วยพลังทำลาย)

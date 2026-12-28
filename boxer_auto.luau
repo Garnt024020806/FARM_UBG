@@ -168,7 +168,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.29"
+rec.ver = "v1.30"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -655,7 +655,9 @@ end
 -- payload ที่เห็นจริง = [1]ชื่อ effect [2]กล่อง [3]ของที่ได้ [4]จำนวน [5]รายชื่อที่สุ่มได้
 -- HOOK_V = รูปร่างของ hook; ขยับเมื่อบังคับให้เครื่องที่ hook รูปเก่าค้างอยู่ติดใหม่ (ชั้นเก่าแค่นับในตารางที่ไม่มีใครอ่านแล้ว)
 -- v3 = เพิ่มตาราง src นับกล่องแยกที่มา (hook เก่าไม่มี src ปิด wrapper แล้ว error)
-local HOOK_V = 3
+-- v4 = เพิ่ม nGame นับเฉพาะกล่องรางวัลแมท (เดิม settleLate เทียบ n ที่รวมกล่องเควสต์/อีเวนต์
+--      ทำให้ PAID-LATE สูงกว่าจริง) ตัวนับเดิมความหมายเปลี่ยนจึงต้องบังคับให้เครื่องเก่าติด hook ใหม่
+local HOOK_V = 4
 local function crateHook()
 	local ok, eh = pcall(function()
 		return require(game.ReplicatedStorage:WaitForChild("Modules"):WaitForChild("EffectHelper"))
@@ -667,7 +669,7 @@ local function crateHook()
 	if h and h.v == HOOK_V and h.fn == eh.CreateCrateEffect then
 		return h -- ยังติดอยู่ (ไม่ hook ซ้ำทับตัวเอง)
 	end
-	h = {v = HOOK_V, n = 0, prize = "-", log = {}, src = {}}
+	h = {v = HOOK_V, n = 0, nGame = 0, prize = "-", log = {}, src = {}}
 	local orig = eh.CreateCrateEffect
 	h.fn = function(a1, ...)
 		h.n = h.n + 1
@@ -682,8 +684,15 @@ local function crateHook()
 		h.src[src] = (h.src[src] or 0) + 1
 		-- วัดจริง: กล่องมาตอนหน้า MatchResults เปิด (ราว +59 วิหลังกดจบแมท) ไม่ใช่ตอนแมทจบ
 		-- จึงจับเวลาไว้ด้วยว่าช้ากี่วินาที จะได้ไม่ต้องนั่งรอทั้งที่ไม่มีอะไรเกิด
-		h.after = math.floor(os.clock() - (store.endAt or os.clock()))
-		table.insert(h.log, h.n .. " +" .. h.after .. "s " .. h.prize)
+		local after = math.floor(os.clock() - (store.endAt or os.clock()))
+		-- nGame = นับเฉพาะกล่องที่เกมจ่ายเพราะแมทจบ (ชื่อ crate ลงท้าย GameReward)
+		-- ชื่อที่เกมมีจริงและตั้ง IsGameRewardFormat = BetterGameReward, GameReward (รางวัลแมท)
+		-- ส่วน BertoRewards, OPRewards, RankedReward = อีเวนต์/แรงค์ ต้องไม่ถูกนับเป็น PAID ของแมท
+		if src:match("GameReward$") then
+			h.nGame = h.nGame + 1
+			h.after = after
+		end
+		table.insert(h.log, h.n .. " +" .. after .. "s " .. h.prize)
 		if #h.log > 8 then
 			table.remove(h.log, 1)
 		end
@@ -712,11 +721,11 @@ local function collectReward()
 	local seen = (hook and store.credited) or 0
 	local got = false
 	while os.clock() - start < REWARD_WAIT and alive() do
-		-- สัญญาณหลัก = hook, เผื่อกรณี hook เดิมไม่ติดก็ดู Visible ของเฟรม template ต่อ
-		if (not got) and ((hook and (hook.n > seen)) or (crate and crate.Visible)) then
+		-- สัญญาณหลัก = hook (นับเฉพาะกล่องรางวัลแมท), เผื่อกรณี hook เดิมไม่ติดก็ดู Visible ของเฟรม template ต่อ
+		if (not got) and ((hook and (hook.nGame > seen)) or (crate and crate.Visible)) then
 			got = true
 			rec.prize = (hook and hook.prize) or "?"
-			store.credited = (hook and hook.n) or 0
+			store.credited = (hook and hook.nGame) or 0
 			note("reward crate rolled: " .. tostring(rec.prize) .. " (+" .. tostring(hook and hook.after) .. "s)")
 			-- ปุ่มข้ามอยู่บนเฟรมที่ clone ไป ไม่ใช่เฟรม template (ยิงตัวเดิมแล้วเงียบมาตลอด)
 			pcall(function()
@@ -759,11 +768,11 @@ local function settleLate()
 		end
 		return
 	end
-	if hook.n > (p.seen or 0) then
+	if hook.nGame > (p.seen or 0) then
 		rec.pending = nil
 		rec.rewards = (rec.rewards or 0) + 1
 		rec.prizes = (rec.prizes or 0) + 1
-		store.credited = hook.n
+		store.credited = hook.nGame
 		note(string.format("late crate for match %d (+%ds) -> paid %d/%d", p.n, waited, (rec.rewards or 0), rec.done))
 		logLine("MATCH", string.format("#%d PAID-LATE +%ds %s prize %s", p.n, waited, p.snap or "-", tostring(hook.prize)))
 	elseif waited >= CRATE_GRACE then
@@ -1049,7 +1058,9 @@ local function runMatch(s)
 						weary = false
 					end
 					-- คนโดนรัวให้ยกการ์ดค้าง (แล้วสวนตอนอีกฝ่ายหมดพลัง) ไม่ต้องสลับไปมาทุก tick
-					local turtle = (now - hurtAt <= (if rushAll then TURTLE_RUSH else HIT_KEEP)) and (not tired)
+					-- solo ใช้ค่าเดียวกับโหมดนัว: วัด stall ในเซิร์ฟจริง (23:32 จอ BURNING) turtle 29-42%
+					-- + threat 20-32% = ครึ่งหนึ่งของเวลาแมทหายไปกับการไม่ชก ทั้งที่คนจริงค้างการ์ด 1-3%
+					local turtle = (now - hurtAt <= (if (rushAll or s.solo) then TURTLE_RUSH else HIT_KEEP)) and (not tired)
 					local me = hrp.Parent
 					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
 					local swing = (ochar and ochar:GetAttribute("Punching")) ~= nil
@@ -1155,8 +1166,11 @@ local function runMatch(s)
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
 					-- ปิดแมท: อีกฝ่ายทำโควตา knockdown ครบแล้ว (easing จบ) ผู้ชนะต้องสลับ m2 ไม่งั้นเลือดเทา Recovery หมอบทัน
 					-- วัดจริง: หมัดเบา 79 ลูกที่ลง = 0 knockdown ส่วนหมัดหนัก 29 ลูก = 1 knockdown
+					-- solo ใช้ (not easing) ไม่ได้: 150 วิแรกคือช่วง holdBack ของโหมดนัว ซึ่งปิดหมัดหนัก
+					-- ทั้งหน้าต่าง ๆ วัดจริงแมท 23:32 จอ BURNING = P0 (หมัดหนักลง 0 ลูกจาก 202 วิ) แพ้ 0-3
+					-- ที่ยังให้ easing ลดจังหวะต่อ = แมทไม่สั้นกว่าเพดาน MIN_MATCH เป้าแค่ให้ชกลงมากขึ้น
 					local closing = (iWin or rushAll) and (not easing)
-					local heavy = (not easing) and (oppGuarding or (not s.m1) or (pick and s.loserHeavy and not iWin) or volley == 0
+					local heavy = ((not easing) or s.solo) and (oppGuarding or (not s.m1) or (pick and s.loserHeavy and not iWin) or volley == 0
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
@@ -1321,7 +1335,7 @@ local function runMatch(s)
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))
 		else
 			local hook = store.crate
-			rec.pending = {n = rec.done, at = os.clock(), seen = (hook and hook.n) or 0, snap = snap}
+			rec.pending = {n = rec.done, at = os.clock(), seen = (hook and hook.nGame) or 0, snap = snap}
 		end
 		rec.phase = "done"
 		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s | %s",

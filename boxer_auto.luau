@@ -194,7 +194,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.37"
+rec.ver = "v1.38"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -800,7 +800,11 @@ local function crateHook()
 	eh.CreateCrateEffect = h.fn
 	store.crate = h
 	store.credited = 0 -- hook เริ่มนับใหม่ ตัวนับที่บันทึกไว้ก็ต้องเริ่มใหม่ด้วย
-	rec.pending = nil -- แมทที่ค้างตัดสินใช้อัตรานับเก่าเทียบไม่ได้แล้ว ปล่อยไปเลย
+	-- แมทที่ค้างในคิวเทียบกับอัตรานับเก่าไม่ได้แล้ว เขียนเป็น UNMEASURED ให้เห็น อย่าหายเงียบ
+	for _, p in ipairs(rec.unjudged or {}) do
+		logLine("MATCH", string.format("#%d UNMEASURED crate hook reinstalled %s", p.n, p.snap or "-"))
+	end
+	rec.unjudged = {}
 	return h
 end
 
@@ -817,14 +821,16 @@ local function collectReward()
 	store.endAt = start -- จุดอ้างอิงของ h.after = วินาทีที่แมทจบ
 	-- shortcut: กล่องที่มาหลังหน้าต่างรอปิดจะถูกนับใน collectReward ครั้งถัดไป
 	-- ของที่นับได้จึงอาจไปโผล่ในประวัติของแมทถัดไป 1 แมท (เวลาจริงดูใน store.crate.log)
-	local seen = (hook and store.credited) or 0
+	-- เทียบกับตัวนับสด (ไม่ใช่ค่าที่ snap ไว้ตอนเข้าฟังก์ชัน) เพราะ settleLate อาจแจกกล่องนั้นให้แมทก่อนหน้าไปแล้ว
 	local got = false
 	while os.clock() - start < REWARD_WAIT and alive() do
 		-- สัญญาณหลัก = hook (นับเฉพาะกล่องรางวัลแมท), เผื่อกรณี hook เดิมไม่ติดก็ดู Visible ของเฟรม template ต่อ
-		if (not got) and ((hook and (hook.nGame > seen)) or (crate and crate.Visible)) then
+		if (not got) and ((hook and (hook.nGame > (store.credited or 0))) or (crate and crate.Visible)) then
 			got = true
 			rec.prize = (hook and hook.prize) or "?"
-			store.credited = (hook and hook.nGame) or 0
+			if hook and hook.nGame > (store.credited or 0) then
+				store.credited = (store.credited or 0) + 1 -- แจกให้แมทนี้ใบเดียว ห้ามกระโดดข้ามตัวเลข
+			end
 			note("reward crate rolled: " .. tostring(rec.prize) .. " (+" .. tostring(hook and hook.after) .. "s)")
 			-- ปุ่มข้ามอยู่บนเฟรมที่ clone ไป ไม่ใช่เฟรม template (ยิงตัวเดิมแล้วเงียบมาตลอด)
 			pcall(function()
@@ -850,39 +856,42 @@ end
 -- โดยไม่ต้องยืนรอให้เสียเวลาชกแมทต่อไป
 local CRATE_GRACE = 240 -- วินาทีที่ยังนับว่ากล่องของแมทก่อนหน้าอาจโผล่มาทัน
 -- วัดจริง: กล่องมาช้าสุดที่ +205 วิ (lion) และ 150 เคยตัดสิน dog เป็น NO-CRATE ที่ +151 วิ
--- รอบที่ตัดสินคือต้น loop หลัก ซึ่งหนึ่งรอบ = หนึ่งแมท (90-230 วิ) เพดานจึงต้องกว้างกว่าเวลารอกล่องจริง
+-- เพดานนี้เทียบเฉพาะหัวคิว จึงไม่ต้องกว้างกว่าเวลาแมทแล้ว (เมื่อก่อนตั้ง 240 เพราะคิดว่ารอบตัดสิน = หนึ่งแมท)
+-- คิว ไม่ใช่ตัวแปรตัวเดียว: วัดจริง 13 แมทติดไม่มีบรรทัด MATCH เลย เพราะแมทใหม่เขียนทับแมทที่ยังไม่ถึงคิวตัดสิน
 local function settleLate()
-	local p = rec.pending
-	if not p then
+	local q = rec.unjudged
+	if not q or #q == 0 then
 		return
 	end
 	local hook = store.crate
-	local waited = math.floor(os.clock() - p.at)
-	if not hook then
-		-- ไม่มี hook = วัดไม่ได้ ไม่ไปโทษเกมว่าไม่จ่ายกล่อง
-		if waited >= CRATE_GRACE then
-			rec.pending = nil
+	-- เกมจ่ายกล่องตามลำดับที่แมทจบ จึงตัดสินหัวคิวก่อน
+	-- store.credited = จำนวนกล่องที่แจกให้แมทจบแล้วไป (ตัวเดียวกับ collectReward) = กล่องหนึ่งใบนับได้แมทเดียว
+	while #q > 0 do
+		local p = q[1]
+		local waited = math.floor(os.clock() - p.at)
+		table.remove(q, 1)
+		if not hook then
+			-- ไม่มี hook = วัดไม่ได้ ไม่ไปโทษเกมว่าไม่จ่ายกล่อง
 			note("crate hook unavailable, match " .. tostring(p.n) .. " not judged")
 			logLine("MATCH", string.format("#%d UNMEASURED no crate hook %s", p.n, p.snap or "-"))
+		elseif hook.nGame > (store.credited or 0) then
+			store.credited = (store.credited or 0) + 1
+			rec.rewards = (rec.rewards or 0) + 1
+			rec.prizes = (rec.prizes or 0) + 1
+			note(string.format("late crate for match %d (+%ds) -> paid %d/%d", p.n, waited, (rec.rewards or 0), rec.done))
+			logLine("MATCH", string.format("#%d PAID-LATE +%ds %s prize %s", p.n, waited, p.snap or "-", tostring(hook.prize)))
+		elseif waited >= CRATE_GRACE then
+			rec.missed = rec.missed + 1
+			note(string.format(
+				"NO crate %ds after match %d (total %d/%d paid) | we T%s L%s rate %s, opp %s | ดูเวลาจริงที่ _G.__boxer.crate.log",
+				waited, p.n, (rec.rewards or 0), rec.done,
+				tostring(rec.thrown), tostring(rec.landed), tostring(rec.myRate), tostring(rec.opp)
+			))
+			logLine("MATCH", string.format("#%d NO-CRATE +%ds %s", p.n, waited, p.snap or "-"))
+		else
+			table.insert(q, 1, p) -- ยังไม่หมดเวลา รอตัดสินรอบหน้า
+			break
 		end
-		return
-	end
-	if hook.nGame > (p.seen or 0) then
-		rec.pending = nil
-		rec.rewards = (rec.rewards or 0) + 1
-		rec.prizes = (rec.prizes or 0) + 1
-		store.credited = hook.nGame
-		note(string.format("late crate for match %d (+%ds) -> paid %d/%d", p.n, waited, (rec.rewards or 0), rec.done))
-		logLine("MATCH", string.format("#%d PAID-LATE +%ds %s prize %s", p.n, waited, p.snap or "-", tostring(hook.prize)))
-	elseif waited >= CRATE_GRACE then
-		rec.pending = nil
-		rec.missed = rec.missed + 1
-		note(string.format(
-			"NO crate %ds after match %d (total %d/%d paid) | we T%s L%s rate %s, opp %s | ดูเวลาจริงที่ _G.__boxer.crate.log",
-			waited, p.n, (rec.rewards or 0), rec.done,
-			tostring(rec.thrown), tostring(rec.landed), tostring(rec.myRate), tostring(rec.opp)
-		))
-		logLine("MATCH", string.format("#%d NO-CRATE +%ds %s", p.n, waited, p.snap or "-"))
 	end
 end
 
@@ -1586,8 +1595,10 @@ local function runMatch(s)
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))
 		else
-			local hook = store.crate
-			rec.pending = {n = rec.done, at = os.clock(), seen = (hook and hook.nGame) or 0, snap = snap}
+			-- ตัดสินหัวคิวก่อนเก็บแมทนี้ (หัวคิวหมดเวลารอระหว่างที่เราชกแมทถัดไปพอดี)
+			settleLate()
+			rec.unjudged = rec.unjudged or {}
+			table.insert(rec.unjudged, {n = rec.done, at = os.clock(), snap = snap})
 		end
 		rec.phase = "done"
 		table.insert(rec.history, string.format("#%d %s score %s T%s/L%s/P%s %s vs %s | %s",

@@ -171,7 +171,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.31"
+rec.ver = "v1.32"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -1175,7 +1175,10 @@ local function runMatch(s)
 					-- ทั้งหน้าต่าง ๆ วัดจริงแมท 23:32 จอ BURNING = P0 (หมัดหนักลง 0 ลูกจาก 202 วิ) แพ้ 0-3
 					-- ที่ยังให้ easing ลดจังหวะต่อ = แมทไม่สั้นกว่าเพดาน MIN_MATCH เป้าแค่ให้ชกลงมากขึ้น
 					local closing = (iWin or rushAll) and (not easing)
-					local heavy = ((not easing) or s.solo) and (oppGuarding or (not s.m1) or (pick and s.loserHeavy and not iWin) or volley == 0
+					-- เปิดชุดด้วย M1 (v1.32 เดิม `volley == 0` บังคับ m2 เป็นลูกแรก): การกด m2 ต้องค้าง
+					-- HEAVY_HOLD และบรรทัด 1270 บังคับจังหวะลูกถัดไปอย่างน้อย HEAVY_HOLD*2 = ลูกแรกหนัก
+					-- ทำให้ทั้งชุดออกตัวช้า + animation ยาวกว่าจะถึงอีกฝ่าย เปลี่ยนไปเก็บ m2 ไว้ลูกที่ 2/4 ของชุด
+					local heavy = ((not easing) or s.solo) and (oppGuarding or (not s.m1) or (pick and s.loserHeavy and not iWin)
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
@@ -1266,7 +1269,7 @@ local function runMatch(s)
 							-- วัดจริง: ผู้ชนะใช้จังหวะ 0.12 วิ Thrown 194 Landed 152 แต่ PowerLanded แค่ 2 (อีกฝ่าย 43)
 							local base = if isHeavy and gapBase < HEAVY_HOLD * 2 then HEAVY_HOLD * 2 else gapBase
 							nextGap = if s.human then base * (0.7 + math.random() * 1.1) else base
-							-- นับชุดหมัดตลอด (ไม่ใช่เฉพาะโหมดคน) ลูกแรกของชุดถัดไปจะได้เป็น m2 เปิดอีก
+							-- นับชุดหมัดตลอด (ไม่ใช่เฉพาะโหมดคน) ลูกแรกของชุดเป็น m1 แล้วค่อยสลับ m2 ลูกถัดไป
 							volley = volley + 1
 							if volley >= volleyMax then
 								volley = 0

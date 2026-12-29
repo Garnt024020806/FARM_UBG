@@ -1,0 +1,11 @@
+# สิ่งที่ bot เขียนตอนรันจริง (โฟลเดอร์ garnfarm/ ใน workspace ของ executor)
+# โดยเฉพาะ secret.txt ซึ่งเก็บ URL webhook — ห้ามเข้า repo เด็ดขาด
+# และอย่าเอา URL ไปไว้ใน cfg.txt เพราะเมนูเขียน cfg.txt ทับทั้งไฟล์ทุก 2 วินาที
+garnfarm/
+secret.txt
+
+# งานชั่วคราวตอนแก้โค้ด (ไม่ใช้ไฟล์ของโปรเจกต์)
+_scratch*/
+_tools/
+*.diff
+*.log

@@ -28,7 +28,11 @@ local function loadFarmFile()
 	end
 	local n = 0
 	for line in txt:gmatch("[^\r\n]+") do
-		local k, v = line:match("^%s*(%w+)%s*=%s*(.-)%s*$")
+		-- v1.40 ขยายรับ _ และ . ในชื่อคีย์ ของเดิม (%w+) เงียบหายไปทั้งบรรทัด
+		-- ถ้ามีคนเขียน cfg.txt เอง (คีย์ที่มี _ เช่น fps_on) = ค่าตกหล่นโดยไม่มี warning
+		-- ตรวจแล้วคีย์ที่เมนูเขียนจริง (cfgText ใน farm_ui.luau) เป็น %w+ หมดทุกตัว
+		-- จึงไม่ใช่การแก้บั๊กที่เจอสด เป็นแค่การกันไฟล์ที่คนแต่งมือเอง
+		local k, v = line:match("^%s*([%w_.]+)%s*=%s*(.-)%s*$")
 		if k then
 			if v == "true" then
 				farm[k] = true
@@ -127,6 +131,8 @@ local LOOP_WAIT = 0.02
 local POLL_WAIT = 0.5
 local BETWEEN_MATCH = 3
 local BACKOFF = 5
+-- เพดานเวลาเดินไปเบาะ (วินาทีนาฬิกาจริง) ดูเหตุผลที่ walkToPad
+local WALK_TIMEOUT = 150
 
 -- ค่าตั้งต้นของของใหม่ที่เพิ่มตอนชก (M1 รัว, ยกการ์ด, dash หลบ, counter, อันติ) ใช้ตอนไม่ได้เปิดเมนู farm_ui
 local ULT_EN = 100 -- พลังอันติต้องเต็ม 100 เกมถึงยอมให้กด (อ่านจาก CharacterData.UltimateEnergy)
@@ -159,11 +165,16 @@ local SOLO_WAIT = 180 -- โหมดชกกับคนอื่น: รอ�
 -- (Roblox จะสุ่มเซิร์ฟอื่นให้ script ทั้งชุดรีสตาร์ตเองจาก autoexec + ค่าจากไฟล์ cfg.txt)
 local HOP_AFTER = 2
 -- บัญชีเดียวกับ rig นี้: มีไว้บอกว่าตอนนี้อยู่เซิร์ฟเดียวกับจอนอื่น (แถวที่ชกกันเอง arms.awk ตัดทิ้งอยู่แล้ว)
--- เปิดจอเพิ่มก็ใส่ชื่อต่อท้ายตารางนี้ (โหมด 2 บัญชีที่ตั้งใจชกกันเองไม่โดนกระทบ เพราะเช็คเฉพาะ solo)
-local SELF_NAMES = {
-	BURNING_498765320 = true, GARNT_IOS498765320 = true, dog498765320 = true,
-	FROZEN_498765320 = true, DARK_TOILET498765320 = true,
+-- เปิดจอเพิ่มก็ใส่ชื่อต่อท้ายรายการนี้ (โหมด 2 บัญชีที่ตั้งใจชกกันเองไม่โดนกระทบ เพราะเช็คเฉพาะ solo)
+-- v1.40 เปลี่ยนจาก table แบบ key=ชื่อ เป็นรายการเรียงลำดับ เพราะต้องใช้ลำดับตัดสินเบาะ (ดู PAD_NAME ด้านล่าง)
+-- และเพื่อไม่ให้ต้องพิมพ์ชื่อซ้ำสองที่แล้วลืมแก้ที่หนึ่ง
+local SELF_LIST = {
+	"dog498765320", "GARNT_IOS498765320", "BURNING_498765320", "FROZEN_498765320", "DARK_TOILET498765320",
 }
+local SELF_NAMES = {}
+for _, nm in ipairs(SELF_LIST) do
+	SELF_NAMES[nm] = true
+end
 local SELF_HOP_CD = 30 -- ถ้า teleport ไม่สำเร็จ จะได้ไม่ลองซ้ำทุก loop
 local SELF_HOP_BACKOFF = 900 -- hop จาก job เดิมซ้ำภายใน 15 นาที = โดนส่งกลับเซิร์ฟเดิม ให้อยู่เฉย ๆ
 -- วัดจริง 2026-12-29 03:16-03:22: hop แล้ว BOOT ยังลง job eb0249fa เดิมทั้ง 4 จอ = Roblox ส่งกลับเซิร์ฟเดิม
@@ -173,7 +184,18 @@ local SELF_HOP_BACKOFF = 900 -- hop จาก job เดิมซ้ำภาย
 -- สรุป: เปิด=true จะเสีย rejoin (30-60 วิ + เสี่ยง bot ตายถ้า autoexec ไม่ทัน) แลกกับศูนย์ จึงปิดไว้
 local SELF_ESCAPE = false
 
+-- ของเดิม hardcode ว่ามีแค่ "dog498765320" ที่ได้ Pad1 ทั้งที่ SELF_LIST มี 5 บัญชี
+-- = ทุกจอนอกจากจอนั้นมุ่ง Pad2 พร้อมกันชนเบาะกันเอง (ตามเจตนาที่เขียนไว้ที่ comment findFreePad)
+-- v1.40 ใช้ลำดับใน SELF_LIST ตัดสิน: index คี่ = Pad1 คู่ = Pad2 ไม่ต้องคุยข้ามจอ/ข้าม process
+-- ชื่อที่ไม่อยู่ในรายการ (เพื่อนเอาไปใช้) คงพฤติกรรมเดิม = Pad2
+-- หมายเหตุ: ยังไม่ใช่หลีกเบาะแบบไดนามิก ถ้าเบาะที่เราจองไว้มีคนอื่นยืน findFreePad เดินไปหาเบาะว่างอยู่ดี
 local isP1 = (pl.Name == "dog498765320")
+for i, nm in ipairs(SELF_LIST) do
+	if nm == pl.Name then
+		isP1 = (i % 2 == 1)
+		break
+	end
+end
 local PAD_NAME = if isP1 then "Pad1" else "Pad2"
 
 local PathfindingService = game:GetService("PathfindingService")
@@ -194,7 +216,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.39"
+rec.ver = "v1.40"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -333,16 +355,76 @@ local FX = {
 	ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
 	PostEffect = true, Highlight = true, PointLight = true, SpotLight = true, DirectionalLight = true,
 }
-local fxOff = 0
+-- trk = รายการ effect ที่เราปิดไว้จริง (instance -> ชื่อ property ที่ต้องตั้งซ้ำ)
+-- ของเดิมต้อง workspace:GetDescendants() ทั้งฉากทุก 20 วิเพื่อกันเกมคืนค่า = สร้าง array ก้อนโต
+-- (scene นี้มี effect ~1,096 ตัว + คน 16 คน) x 5 จอ = GC ซ้ำ ๆ ทับตัวเลข FPS ที่ไฟล์นี้พยายามวัด
+-- ของใหม่: วน set เฉพาะตัวที่อยู่ใน trk ส่วนรอบ scan เต็มยังเก็บไว้แต่ถ่างเป็น 300 วิเป็น safety net
+-- weak table (__mode="k") = instance ที่เกม Destroy แล้วจะไม่ค้างในตารางให้รั่ว memory
+local trk = setmetatable({}, { __mode = "k" })
+local trkN, TRK_MAX = 0, 4096
+-- รอบเต็ม of scan ทั้งฉาก (วินาที) ของเดิมเต็มทุก 20 วิ = ถ่างขึ้น 15 เท่า v1.40
+local SCAN_EVERY = 300
+-- class ที่สืบทอด BaseDecal มีแค่ Decal กับ WallMountedDecal เท่าที่ Roblox มีตอนนี้ จึงเทียบClassNameเอา
+-- shortcut: ถ้าวันหน้ามี class ลูก BaseDecal ตัวอื่น ของใหม่จะหลุดไม่ถูกปิด
+-- (วัดจริงบน client นี้ตอนกำลังชก Decal = 0 ตัว ดูบรรทัด 330)
+local DECAL = { Decal = true, WallMountedDecal = true }
+-- fxOff = จำนวนที่ปิดใหม่ตั้งแต่บรรทัด FPS ล่าสุด (เทียบได้กับ now=/base= ที่วัดราย 60 วิ)
+-- fxTot = ปิดรวมทั้ง session = ความหมายเดิมของ off= ในแถว FPS ก่อน v1.40 (ของเดิมสะสมอย่างเดียว
+-- เทียบรายนาทีไม่ได้: เห็น off=995 แล้วไม่รู้ว่าเพิ่งปิดรอบนี้หรือย้อนหลังทั้งคืน)
+-- fxRel = รอบ re-apply ที่เจอว่าเกมตั้งกลับแล้วเราต้องปิดซ้ำ = หลักฐานว่าวนซ้ำจำเป็นจริงไหม
+local fxOff, fxTot, fxRel = 0, 0, 0
 local function killFx(inst)
-	if FX[inst.ClassName] and inst.Enabled then
-		inst.Enabled = false
-		fxOff = fxOff + 1
-	elseif inst:IsA("BaseDecal") then -- Decal/WallMountedDecal = texture ที่แปะไว้บนผิวฉาก
+	local cls = inst.ClassName
+	if FX[cls] then
+		if inst.Enabled then
+			inst.Enabled = false
+			fxOff, fxTot = fxOff + 1, fxTot + 1
+			if not trk[inst] and trkN < TRK_MAX then
+				trkN, trk[inst] = trkN + 1, "Enabled"
+			end
+		end
+	elseif DECAL[cls] then
+		-- ใส่ pcall ไว้เหมือนของเดิม: property write บน instance ที่กำลังถูกรื้อ error ได้
+		-- และถ้ามัน error กลาง loop scan จะทำให้เธรัด FPS ตายเงียบ ๆ ทั้งเธรด
 		pcall(function()
-			inst.Transparency = 1
+			if inst.Transparency < 1 then
+				inst.Transparency = 1
+				fxOff, fxTot = fxOff + 1, fxTot + 1
+				if not trk[inst] and trkN < TRK_MAX then
+					trkN, trk[inst] = trkN + 1, "Transparency"
+				end
+			end
 		end)
 	end
+end
+
+-- วนซ้ำเฉพาะรายการที่เรามี ไม่ใช่ scan ทั้งฉาก (สาเหตุที่ของเดิม scan ทั้งฉาก: เกม restore
+-- Lighting/effect คืนระหว่างแมท ผ่าน attribute CachedLighting)
+-- trk เป็น weak table = key ที่-instance ตายไปแล้วอาจจะยังค้างอยู่ในรอบที่ iterates อยู่
+-- จึงอ่าน property ใน pcall ถ้าอ่านไม่ได้ (ถูกลบไปแล้ว) ให้คัดออกจากตาราง
+local function reapplyFx()
+	local live = 0
+	for inst, prop in pairs(trk) do
+		local ok = pcall(function()
+			if prop == "Enabled" then
+				if inst.Enabled then
+					inst.Enabled = false
+					fxRel = fxRel + 1
+				end
+			elseif inst.Transparency < 1 then
+				inst.Transparency = 1
+				fxRel = fxRel + 1
+			end
+		end)
+		if ok then
+			live = live + 1
+		else
+			trk[inst] = nil
+		end
+	end
+	-- trkN ต้องนับใหม่ทุกรอบ เพราะตารางเป็น weak = key หายไปเองตอนที่ GC เก็บ instance
+	-- ถ้าใช้ตัวนับที่บวกอย่างเดียว มันจะไม่มีวันลด แล้วชน TRK_MAX หยุด track ถาวรเงียบ ๆ
+	trkN = live
 end
 
 -- ตั้งค่าภาพทีละ property ผ่าน set1 เพราะ client ของ Roblox build นี้ (วัดสด 29 ธ.ค.) ไม่มี
@@ -355,7 +437,11 @@ local function set1(obj, prop, val)
 	end)
 end
 
-local function boostScene()
+-- v1.40 แยก boostScene เป็น 2 ส่วน เพราะของเดิมรวม "ตั้งค่าคงที่" (ถูกวนซ้ำ) กับ "scan ทั้งฉาก"
+-- (แพงมาก) ไว้ฟังก์ชันเดียว ทำให้ทุก 20 วิโดน full scan ไปด้วยทั้งที่ไม่จำเป็น
+-- boostProps = ค่าที่เกม restore คืนได้จริง (Lighting ผ่าน CachedLighting) + effect ใน Lighting
+-- เด็กของ Lighting มีหลักสิบตัววนซ้ำถูก reapplyFx() ที่ใช้ตัวเลขจาก trk เท่านั้น
+local function boostProps()
 	local li = game:GetService("Lighting")
 	set1(li, "GlobalShadows", false)
 	-- ใน scene มี Cloud เป็น child ของ Lighting = 0 ตัว และ Light = 0 ตัวตอนกำลังชก (วัดจริง)
@@ -368,13 +454,25 @@ local function boostScene()
 		end
 		killFx(c)
 	end
-	for _, inst in ipairs(workspace:GetDescendants()) do
-		killFx(inst)
-	end
 	local t = workspace.Terrain
 	set1(t, "WaterWaveSize", 0)
 	set1(t, "WaterWaveSpeed", 0)
 	set1(t, "WaterTransparency", 1)
+end
+
+-- scan ทั้งฉาก: ofเดิมเรียกทุก 20 วิ v1.40 เหลือครั้งเดียวตอนเปิด + เป็น safety net ทุก SCAN_EVERY วิ
+-- trk พลาดได้ 2 ทาง = เกิน TRK_MAX แล้วหยุดรับเพิ่ม กับ instance ที่เกมสร้างตอน fpsBoost ยังไม่ติด
+-- ตัวเลขนัด 300 วิยังถี่พอจะตามทันของที่เกมตั้งกลับ (ของเดิม 20 วิ) แต่ไม่สร้าง array ทุก 20 วิ
+local function scanScene()
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		killFx(inst)
+	end
+end
+
+-- boostScene = full pass ใช้ตอนเปิดสคริปต์เท่านั้น (ของเดิม fpsBoost เรียก loop เองที่ตรงนี้)
+local function boostScene()
+	boostProps()
+	scanScene()
 end
 
 -- วัดจริงบนเครื่อง 4 จอ (i5-12400F + GTX 1060, VRAM ใช้ 4888/6144 MB) ตอนแมทกำลังชกบนจอนี้
@@ -390,9 +488,7 @@ local function fpsBoost()
 	pcall(function()
 		settings().Rendering.EnableFRM = false
 	end)
-	for _, inst in ipairs(workspace:GetDescendants()) do
-		killFx(inst)
-	end
+	boostScene()
 	-- เกมสร้างสะเก็ดใหม่ทุกลูกที่โดน = ต้องปิดต่อเนื่อง ไม่งั้นสะสมจนกระตุกเท่าเดิม
 	STATE.connect(workspace.DescendantAdded, killFx)
 	-- นับเฟรมจริง + วนซ้ำเป็นระยะ + เขียนลง stats ให้เทียบเลขได้ (v1.37)
@@ -415,12 +511,22 @@ local function fpsBoost()
 					fpsBase = fpsNow -- วินาทีแรกยังไม่ได้แตะ scene = ค่าฐานของจอนี้
 				end
 				-- สวิตช์ fpsOn ในเมนู = ปิดได้เฉพาะการวนตั้งค่าใหม่ (ค่าที่ตั้งไปแล้วคืนไม่ได้ ต้อง rejoin)
-				if farm.fpsOn ~= false and (tick == 2 or tick % 20 == 0) then
-					boostScene()
+				-- v1.40 รอบ 20 วิแตะแค่ Lighting + รายการ trk (ของเดิม scan ทั้งฉากทุก 20 วิ
+				-- = สร้าง array จาก instance หลายหมื่นตัว every 20s x 5 จอ) full scan เหลือทุก SCAN_EVERY วิ
+				if farm.fpsOn ~= false then
+					if tick == 2 or tick % SCAN_EVERY == 0 then
+						boostScene()
+					elseif tick % 20 == 0 then
+						boostProps()
+						reapplyFx()
+					end
 				end
 				if tick % 60 == 0 then
-					logLine("FPS", string.format("now=%d base=%d off=%d boostOn=%s", fpsNow, fpsBase, fxOff,
-						tostring(farm.fpsOn ~= false)))
+					-- off = ปิดใหม่ใน 60 วิล่าสุด (ความหมายเดิมคือสะสมทั้ง session ย้ายไป tot)
+					-- rel > 0 = หลักฐานว่าเกมตั้ง effect กลับจริงจึงต้องมีรอบ re-apply
+					logLine("FPS", string.format("now=%d base=%d off=%d tot=%d rel=%d trk=%d boostOn=%s",
+						fpsNow, fpsBase, fxOff, fxTot, fxRel, trkN, tostring(farm.fpsOn ~= false)))
+					fxOff, fxRel = 0, 0
 				end
 			end
 		end
@@ -449,32 +555,59 @@ local function stickToward(fromPos, toPos)
 	return stickAlong(d.Unit)
 end
 
+-- v1.40 cache instance ที่ resolve แล้วไว้ใช้ซ้ำ แทนการ FindFirstChild ใหม่ทุกรอบ
+-- ลูปชกวนทุก LOOP_WAIT = 0.02 วิ = 50 ครั้ง/วินาที ของเดิม 1 รอบเรียก FindFirstChild ~6 ครั้ง
+-- (States/ชื่อเรา, CharacterData, Occupied, Humanoid, HumanoidRootPart) ทั้งที่ระหว่างแมทแทบไม่มีอะไรย้าย
+-- เกณฑ์ล้าง cache = ต้นทางเปลี่ยน (pl.Character) หรือ instance ที่จำไว้หลุดจาก tree (Parent = nil)
+-- ไม่ใช่การเดาเวลา จึงยังเห็น CharacterData ที่เกมรื้อแล้วสร้างใหม่ทันรอบถัดไป
+local stateCache = { char = nil, st = nil, cd = nil, occ = nil, hum = nil, hrp = nil }
 local function getState()
-	local st = workspace.States:FindFirstChild(pl.Name)
-	local cd = st and st:FindFirstChild("CharacterData")
-	local occ = st and st:FindFirstChild("Occupied")
 	local char = pl.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	return cd, occ, hum, hrp
+	local c = stateCache
+	if c.char == char and c.st and c.st.Parent and c.cd and c.cd.Parent and c.occ and c.occ.Parent
+		and c.hum and c.hum.Parent and c.hrp and c.hrp.Parent then
+		return c.cd, c.occ, c.hum, c.hrp
+	end
+	c.char = char
+	local st = workspace.States:FindFirstChild(pl.Name)
+	c.st = st
+	c.cd = st and st:FindFirstChild("CharacterData")
+	c.occ = st and st:FindFirstChild("Occupied")
+	c.hum = char and char:FindFirstChildOfClass("Humanoid")
+	c.hrp = char and char:FindFirstChild("HumanoidRootPart")
+	return c.cd, c.occ, c.hum, c.hrp
 end
 
 -- คืน (ตัวละครอีกฝ่าย, HumanoidRootPart, โฟลเดอร์พลังเลือดของเขา, โฟลเดอร์สถานะการชกของเขา)
 -- โฟลเดอร์สถานะอยู่ใน workspace.States เหมือนของเรา ใช้ดูเลือด + พลัง + ว่าเขายกการ์ดอยู่ไหม
 -- สำคัญ: อ่านจาก CharacterData เท่านั้น Occupied ของผู้เล่นอื่นไม่ replicate มา client (วัดสด 113 ตัวอย่าง = false ทั้งหมด)
+-- v1.40 cache HumanoidRootPart + CharacterData ของอีกฝ่ายไว้เทียบ reference ที่ใช้ตัดสินทุก tick
+-- ยังอ่าน cd.Opponent.Value + opp.Character ทุกรอบ (2 property read) เพราะอีกฝ่าย respawn กลางแมทได้
+-- ถ้า cache ตัวละครไว้ลูปจะปล่อยหมัดใส่ model ที่ตายไปแล้วทั้งแมท (อาการ = punch ไม่ออกเงียบ ๆ)
+-- เกณฑ์ล้าง cache = ochar เปลี่ยน หรือ instance ที่จำไว้หลุดจาก tree (Parent = nil)
+local oppCache = { ochar = nil, ohrp = nil, ocd = nil }
 local function getOpponent(cd)
 	local opp = cd and cd.Opponent and cd.Opponent.Value
 	if not opp then
+		oppCache.ochar, oppCache.ohrp, oppCache.ocd = nil, nil, nil
 		return nil, nil, nil
 	end
 	local ochar = opp
 	if not opp:IsA("Model") then
 		ochar = opp.Character
 	end
-	local ohrp = ochar and ochar:FindFirstChild("HumanoidRootPart")
-	local st = ochar and workspace.States:FindFirstChild(ochar.Name)
-	local ocd = st and st:FindFirstChild("CharacterData")
-	return ochar, ohrp, ocd
+	local c = oppCache
+	if ochar ~= c.ochar or not c.ohrp or not c.ohrp.Parent then
+		c.ochar = ochar
+		c.ohrp = ochar and ochar:FindFirstChild("HumanoidRootPart")
+		local st = ochar and workspace.States:FindFirstChild(ochar.Name)
+		c.ocd = st and st:FindFirstChild("CharacterData")
+	elseif not c.ocd or not c.ocd.Parent then
+		-- CharacterData ของเขาถูกรื้อ/สร้างใหม่ = หาดใหม่เฉพาะตัวนี้ ohrp ยังใช้ได้
+		local st = workspace.States:FindFirstChild(ochar.Name)
+		c.ocd = st and st:FindFirstChild("CharacterData")
+	end
+	return c.ochar, c.ohrp, c.ocd
 end
 
 local function findRing(wantId)
@@ -493,28 +626,52 @@ local function padFree(pad)
 end
 
 -- เบาะบอกว่าใครยืนอยู่ผ่าน TextLabel ใน Part ชื่อ Name (ขึ้น EMPTY = ยังไม่มีใคร) ใช้หาเวทีที่มีคนรอชก
+-- v1.40 cache ผลต่อ pad เพราะ FindFirstChildWhichIsA("TextLabel", true) เป็น recursive ลงทั้ง subtree
+-- ของป้ายชื่อ และถูกเรียกจาก someoneWaiting (ทุกเวที) + findFreePad (ทุกเวที x 2 เบาะ)
+-- TTL 1.5 วิ = ของเดิมตรวจซ้ำทุก 5 วิตอนรอแมท จึงยังไม่พลาดคนที่ขึ้นมาใหม่เกิน 1.5 วิ
+-- เก็บผล "ไม่มีใครยืน" ด้วย (negative cache) ไม่งั้นจุดที่เวทีว่างทั้งเซิร์ฟจะสแกนถี่ที่สุด
+-- weak table (__mode="k") = เบาะที่ถูกสร้างใหม่จะไม่อ่านค่าเก่าผิดตัว
+local padCache = setmetatable({}, { __mode = "k" })
+local PAD_TTL = 1.5
 local function padUser(pad)
-	local nm = pad and pad:FindFirstChild("Name")
-	local lbl = nm and nm:FindFirstChildWhichIsA("TextLabel", true)
-	local t = (lbl and lbl.Text) or ""
-	if t == "" or t == "EMPTY" then
+	if not pad then
 		return nil
 	end
-	return t
+	local c = padCache[pad]
+	local now = os.clock()
+	if c and now - c.at < PAD_TTL then
+		return c.who
+	end
+	local nm = pad:FindFirstChild("Name")
+	local lbl = nm and nm:FindFirstChildWhichIsA("TextLabel", true)
+	local t = (lbl and lbl.Text) or ""
+	-- ใช้ if-then-else ไม่ใช่ `and nil or t` เพราะแบบหลังจะตกไป or เสมอ = คืน "" ทั้งที่เบาะว่าง
+	local who = if (t == "" or t == "EMPTY") then nil else t
+	padCache[pad] = { at = now, who = who }
+	return who
 end
 
 -- ช่อง Player1/Player2 ใน RingStats ไม่ได้ผูกกับชื่อบัญชีหรือเบาะ (เดิมเดาจากชื่อ dog/IOS อย่างเดียว)
 -- CurrentRingStats ของเราคือช่องของเรา อีกช่องที่เหลือคือของอีกฝ่าย ใช้ได้กับทุกคนในเซิฟ
+-- v1.40 cache คู่ (crs -> stats อีกช่อง) เพราะลูปชกเรียกทุก 0.02 วิ = สร้าง array จาก GetChildren()
+-- 50 ครั้ง/วินาทีทั้งที่ค่าเดิมทั้งแมท ไม่ cache ผล "ไม่เจอ" เพื่อว่าถ้าเกมสร้างช่องใหม่จะเห็นทันที
+local oppStatsCache = { from = nil, to = nil }
 local function oppStatsOf(crs)
 	local parent = crs and crs.Parent
 	if not parent then
 		return nil
 	end
+	local c = oppStatsCache
+	if c.from == crs and c.to and c.to.Parent then
+		return c.to
+	end
 	for _, s in ipairs(parent:GetChildren()) do
 		if s ~= crs and s:FindFirstChild("Knockdowns") then
+			c.from, c.to = crs, s
 			return s
 		end
 	end
+	c.from, c.to = crs, nil
 	return nil
 end
 
@@ -620,24 +777,25 @@ local function walkToPad(ring, pad, base)
 		return false
 	end
 	-- 150 วินาทีนับเฉพาะตอนที่ไม่โดนเกมล็อกตัว (นับแบบเดดไลน์ = คัตซีนยาวกินเวลาหมดก่อน เป็น no-pad ทั้งที่เดินได้)
-	local budget = 150
+	-- v1.40 เปลี่ยน budget เป็น deadline จากนาฬิกาจริง: ของเดิมหัก 0.05 ต่อรอบ loop ทั้งที่ task.wait(0.05)
+	-- บนจอ FPS ต่ำใช้เวลาต่อรอบมากกว่า 0.05 วิ = 150 "วิ" ในโค้ดบานปลายกว่าของจริง (จำนวนที่บานยังไม่วัด)
+	local deadline = os.clock() + WALK_TIMEOUT
 	local lockNote = 0
 	local wps, wi
 	-- หลังจบแมทเกมเคยล็อกตัวให้นิ่งสนิท (ป้อน stick แล้วความเร็วเป็น 0) เครื่องที่ติดอยู่จะเดินไป Pad ไม่ถึง
 	-- ถ้า 8 วิที่แล้วไม่ขยับเลย ให้วางตัวลงเหนือเบสของเวทีใหม่ เกมจะดึงเข้าคิวชกต่อเอง
 	local anchor, anchorAt
-	while budget > 0 and alive() and farm.farmOn ~= false do
+	while os.clock() < deadline and alive() and farm.farmOn ~= false do
 		installPatch()
 		if pad.IsActive.Value then
 			return true
 		end
-		local cd = getState()
+		-- v1.40 เรียก getState รอบเดียว ของเดิมเรียก 2 รอบต่อบน loop เดียว (cd รอบหนึ่ง hum/hrp อีกรอบ)
+		local cd, _, hum, hrp = getState()
 		if cd and cd.Opponent.Value and cd.CurrentRingStats.Value then
 			return true
 		end
-		local _, _, hum, hrp = getState()
 		if hum and hrp and cd and cd.CanWalk.Value and not cd.Cutscene.Value then
-			budget -= 0.05
 			if not anchor or (hrp.Position - anchor).Magnitude > 1 then
 				anchor = hrp.Position
 				anchorAt = os.clock()
@@ -662,6 +820,12 @@ local function walkToPad(ring, pad, base)
 					note("pad path failed " .. tostring(path.Status))
 					wps = { { Position = base.Position } }
 				end
+				-- v1.40: CreatePath คืน Instance จริง ของเดิมไม่เคย Destroy
+				-- (ลูปนี้วางทางใหม่ทุกครั้งที่หมด waypoint = หลายรอบต่อการเดินหนึ่งเบาะ x 5 จอ)
+				-- GetWaypoints() ให้ table ออกมาแล้ว ลบทิ้งได้ทันทีไม่กระทบการเดิน
+				pcall(function()
+					path:Destroy()
+				end)
 				wi = 1
 				while wi <= #wps and flat(wps[wi].Position - hrp.Position).Magnitude < 3 do
 					wi += 1
@@ -986,6 +1150,21 @@ local function runMatch(s)
 	-- สถานะรอตัดสินว่า dash ลูกเมื่อกี้หลบพ้นไหม (จำค่าตอนยิงไว้เทียบกับตอนหมัดเขาคลี่คลาย)
 	local pdPend
 	local ok, err = pcall(function()
+		-- v1.40 ตัวแปรสำหรับลดงานต่อ tick (ลูปล่างวนทุก LOOP_WAIT = 0.02 วิ = 50 รอบ/วินาที)
+		-- now ถูกดันออกมาอยู่นอก loop เพราะ srvNow memo กับค่านี้ (ใน loop เป็น assignment ไม่ใช่ local ใหม่)
+		local now = 0
+		-- memo เวลาเซิร์ฟเวอร์: ของเดิมเรียก workspace:GetServerTimeNow() สูงสุด 2 ครั้งต่อรอบ
+		local srvFor, srvVal = -1, 0
+		local function srvNow()
+			if srvFor ~= now then
+				srvFor = now
+				srvVal = workspace:GetServerTimeNow()
+			end
+			return srvVal
+		end
+		-- จำค่าล่าสุดไว้เขียนเฉพาะตอนที่เปลี่ยน (ของเดิมทำของเดิมทุก tick ดู comment ที่จุดใช้)
+		local lastMyKd, lastOppKd = -1, -1
+		local lastSnapT, lastSnapL, lastSnapP = -1, -1, -1
 		local lastFire = 0
 		local lastDash = 0
 		local lastUlt = 0
@@ -1072,9 +1251,13 @@ local function runMatch(s)
 						easeMul = EASE_DONE
 					end
 					local easing = easeMul > 0
-					rec.score = string.format("%d-%d", myKd, oppKd)
+					-- v1.40: ของเดิม string.format ทุกรอบ (50 ครั้ง/วินาที) ทั้งที่สกอร์เปลี่ยนหลักครั้งต่อนาที
+					if myKd ~= lastMyKd or oppKd ~= lastOppKd then
+						lastMyKd, lastOppKd = myKd, oppKd
+						rec.score = string.format("%d-%d", myKd, oppKd)
+					end
 					rec.mode = if easing then "light" else "heavy"
-					local now = os.clock()
+					now = os.clock()
 					local myT2, oppT2 = myStats.Thrown.Value, oppStats.Thrown.Value
 					if (not rateAt) or now - rateAt >= RATE_WIN then
 						if rateAt then
@@ -1163,13 +1346,19 @@ local function runMatch(s)
 						end
 					end
 					lastNow = now
-					if lastLanded and myStats.Landed.Value > lastLanded then
+					local lnd, pw = myStats.Landed.Value, myStats.PowerLanded.Value
+					if lastLanded and lnd > lastLanded then
 						landedAt = now
 					end
-					lastLanded = myStats.Landed.Value
+					lastLanded = lnd
 					-- v1.35: ตัวนับ T/L/P ต้องสดตอนจบแมท ของเดิมอัปเดตแค่ทุก 8 วินาที หางแมทจึงหายไป
 					-- สูงสุด 8 วิ ซึ่งตรงกับช่วงปิดแมทที่ชกหนักที่สุด = P ต่ำกว่าจริงทุกแถว (KD/100หนักเพี้ยน)
-					rec.thrown, rec.landed, rec.pw = myT, myStats.Landed.Value, myStats.PowerLanded.Value
+					-- v1.40 คงความสดไว้แต่เขียน rec. เฉพาะตอนที่ตัวเลขขยับจริง (หมัดลงราว 1-3 ลูก/วินาที
+					-- ไม่ใช่ 50 ครั้ง/วินาทีแบบของเดิม) ตัวเลขที่ลงไฟล์/ขึ้นจอจึงเหมือนเดิมทุกแถว
+					if myT ~= lastSnapT or lnd ~= lastSnapL or pw ~= lastSnapP then
+						lastSnapT, lastSnapL, lastSnapP = myT, lnd, pw
+						rec.thrown, rec.landed, rec.pw = myT, lnd, pw
+					end
 					if lastHp and cd.Health.Value < lastHp then
 						hurtAt = now
 					end
@@ -1211,7 +1400,7 @@ local function runMatch(s)
 					local incoming = false
 					local hitUntil = me:GetAttribute("LocalPendingHitUntil")
 					if type(hitUntil) == "number" then
-						local lead = hitUntil - workspace:GetServerTimeNow()
+						local lead = hitUntil - srvNow()
 						incoming = lead > 0 and lead <= HIT_LEAD
 					end
 					-- นับเฉพาะ \"ลูกใหม่\": คนreact ตอนเห็นหมัดออก ไม่ใช่รู้ล่วงหน้าทุก tick
@@ -1325,7 +1514,7 @@ local function runMatch(s)
 					-- ตัดสินรอบที่รอไว้: เลย deadline ที่เกม predicted แล้วเลือดไม่ลด พลังการ์ดไม่ลด = ไม่โดน
 					-- shortcut: ใช้เลือด/พลังการ์ดไม่ลดเป็นตัววัด รวมกรณีเขา whiff/โดนบล็อกกับ perfect dodge เข้าด้วยกัน,
 					-- ถ้าต้องการแยกให้ชัดต้องหา attribute ยืนยัน (PerfectDodged/PDStunUntil วัดสด 40 วิ = ไม่โผล่เลย)
-					if pdPend and workspace:GetServerTimeNow() > pdPend.deadline + PD_JUDGE then
+					if pdPend and srvNow() > pdPend.deadline + PD_JUDGE then
 						if cd.Health.Value >= pdPend.hp and cd.BlockEnergy.Value >= pdPend.en then
 							pdOk = pdOk + 1
 						end
@@ -1363,11 +1552,6 @@ local function runMatch(s)
 						and ((s.counter and swing and CounterWindow.IsOpen(ochar)) or (s.dash and pdStrike))
 					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
 					local since = now - lastFire
-					-- เกมเขียนเส้นตายของหมัดหลอกไว้บนตัวเราเอง (TimeForFeint ฐาน tick() วัดสด ≈ tick()+0.45)
-					-- v1.37 ใช้เป็น "หลักฐาน" ว่าหน้าต่างที่เรายิงยังเปิดอยู่จริง ไม่ใช่เกต ยังไม่เกตเพราะ
-					-- สไตล์บางแบบอาจไม่เขียนค่านี้เลย = จะปิดหมัดหลอกทั้งระบบ (นับไว้ดูใน MATCH: fWin/fop)
-					local feintDead = me:GetAttribute("TimeForFeint")
-					local feintWin = (type(feintDead) == "number") and feintDead > tick()
 					local feint = s.feint and (not passive) and (not easing) and dist <= s.range and occ.Punching.Value
 						and (not occ.Stunned.Value) and (not occ.Dashing.Value)
 						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
@@ -1495,7 +1679,15 @@ local function runMatch(s)
 								-- (คือหมัดหลอกของลูกเปิดตามที่ผู้ใช้ขอ) นับคู่กับ fWin ว่าหน้าต่างเกมยังเปิดอยู่ไหม
 								if volley == 1 then
 									fopN = fopN + 1
-									if feintWin then fWinN = fWinN + 1 end
+									-- เกมเขียนเส้นตายของหมัดหลอกไว้บนตัวเราเอง (TimeForFeint ฐาน tick() วัดสด ≈ tick()+0.45)
+									-- v1.37 ใช้เป็น "หลักฐาน" ว่าหน้าต่างที่เรายิงยังเปิดอยู่จริง ไม่ใช่เกต ยังไม่เกตเพราะ
+									-- สไตล์บางแบบอาจไม่เขียนค่านี้เลย = จะปิดหมัดหลอกทั้งระบบ (นับไว้ดูใน MATCH: fWin/fop)
+									-- v1.40 ย้ายจากต้นรอบมาอ่านตรงนี้: ของเดิมเรียก GetAttribute + tick() ทุก 0.02 วิ
+									-- ทั้งที่ค่านี้ถูกใช้แค่ตอนนับลูกเปิดชุดเท่านั้น (ผลลัพธ์ที่ลงไฟล์เหมือนเดิม)
+									local feintDead = me:GetAttribute("TimeForFeint")
+									if (type(feintDead) == "number") and feintDead > tick() then
+										fWinN = fWinN + 1
+									end
 								end
 							end
 							if pdStrike then
@@ -1696,11 +1888,17 @@ while alive() do
 	if farm.farmOn == false then
 		handsOff()
 		armed = true
+		-- v1.40 ตัดสินคิวค้างด้วย ของเดิม 2 branch นี้ไม่เรียก settleLate เลย
+		-- = แมทที่จบตอนกดปิด Start Farm หรือตอนโหมด one-match ค้างใน rec.unjudged ทั้งคิว
+		-- ไม่มีแถว MATCH ในไฟล์ (อาการเดียวกับ 13 แมทติดที่ v1.38 แก้ แต่คนละสาเหตุ)
+		-- branch เหล่านี้รออยู่ที่ POLL_WAIT จึงไม่ทำให้ตัดสินถี่ขึ้น
+		settleLate()
 		rec.phase = "stopped"
 		rec.status = "farm-off"
 		task.wait(POLL_WAIT)
 	elseif not armed then
 		handsOff()
+		settleLate()
 		rec.phase = "finished"
 		rec.status = "one-match-only"
 		task.wait(POLL_WAIT)

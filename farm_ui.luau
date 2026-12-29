@@ -67,7 +67,7 @@ end
 local BAG_REFRESH = 60
 local bag = { text = "กำลังขอข้อมูลจากเกม...", dataAt = 0, lastReq = 0, ready = false, conn = nil, req = nil }
 -- ของ HUD มุมบนขวา (สร้างทีหลังใน section "Bag") วางไว้ตรงนี้เพราะ onCleanup ต้องมองเห็น
-local HUD = { gui = nil, lbl = nil, text = "", luckyLbl = nil, luckyScanAt = 0 }
+local HUD = { gui = nil, lbl = nil, text = "", luckyLbl = nil, luckyShop = nil, luckyScanAt = -30 }
 local function requestBag(force)
 	if not bag.ready then
 		return
@@ -555,6 +555,9 @@ task.spawn(function()
 			if okd then
 				bag.text = res
 				bag.dataAt = os.clock()
+				-- นาฬิกาจริง ณ ตอนที่ snapshot แรกมาถึง ใส่ไว้ตรงนี้เพื่อให้ค่าที่ต่อท้ายข้อความ
+				-- เปลี่ยนเฉพาะตอนที่มีข้อมูลใหม่จริง (เดิมไปเรียก os.date ในลูป = เปลี่ยนทุก 1.5 วิ)
+				bag.dataAtText = os.date("%H:%M:%S")
 			end
 		end)
 		bag.ready = true
@@ -608,14 +611,29 @@ local function hudLabel()
 	return lbl
 end
 
+-- TTL สแกนหา label "LUCKY CRATES:" ของหน้าร้านถุงมือ ของแพงจริงคือ FindFirstChild(..., true) ที่ต้อง
+-- เดินทั้ง PlayerGui (ร้านเป็น GUI ชั่วคราวที่เกมสร้าง/ลบตลอด) จึง cache ตัวร้านไว้สแกนเฉพาะ subtree
+-- HUD.luckyScanAt ตั้งต้น -30 เพื่อให้รอบแรกที่เมนูเปิดยังสแกนทันที ไม่ต้องรอ TTL เหมือนเดิม
+local LUCKY_SCAN = 10 -- เจอร้านแล้ว: GetDescendants ในร้านถูกกว่ามาก คง 10 วิไว้ให้เลขไวเหมือนเดิม
+local LUCKY_SCAN_MISS = 30 -- ไม่เจอร้าน: ให้ค่าเดิมค้างได้นานขึ้น ไม่ต้องเดินทั้ง PlayerGui ถี่ ๆ
+
 local function luckyCount()
 	if HUD.luckyLbl and not HUD.luckyLbl.Parent then
 		HUD.luckyLbl = nil
 	end
-	if not HUD.luckyLbl and os.clock() - HUD.luckyScanAt > 10 then
+	if HUD.luckyShop and not HUD.luckyShop.Parent then
+		HUD.luckyShop = nil
+	end
+	local scanGap = if HUD.luckyShop then LUCKY_SCAN else LUCKY_SCAN_MISS
+	if not HUD.luckyLbl and os.clock() - HUD.luckyScanAt > scanGap then
 		HUD.luckyScanAt = os.clock()
-		local pg = pl:FindFirstChildOfClass("PlayerGui")
-		local shop = pg and pg:FindFirstChild("GloveShop", true)
+		-- ใช้ร้านที่ cache ไว้ก่อน ถ้าเกมเปลี่ยน tree จน cache หมด Parent ก็กลับไปหาแบบ recursive เดิม
+		local shop = HUD.luckyShop
+		if not shop then
+			local pg = pl:FindFirstChildOfClass("PlayerGui")
+			shop = pg and pg:FindFirstChild("GloveShop", true)
+			HUD.luckyShop = shop
+		end
 		for _, d in ipairs(shop and shop:GetDescendants() or {}) do
 			if d:IsA("TextLabel") and d.Text:find("^LUCKY CRATES:") then
 				HUD.luckyLbl = d
@@ -726,6 +744,9 @@ refit()
 
 local refitLeft = 8
 local bagLastShown = ""
+local nowLastShown = ""
+local logLastShown = ""
+local histLastShown = ""
 while STATE.alive() and _G.__farmUiGen == myUiGen do
 	-- หน้าจอขยายตัวช้ากว่าตอนสร้างของในเมนู เลยต้องวัดซ้ำอีกพักหนึ่งก่อนปล่อยให้นิ่ง
 	if refitLeft > 0 then
@@ -735,7 +756,9 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 	refreshPlayers()
 	-- ของในกระเป๋า: ขอใหม่เองทุก BAG_REFRESH วิ ข้อความในแท็บจะเปลี่ยนเฉพาะตอนข้อมูลเปลี่ยน
 	requestBag()
-	local bagShown = bag.text .. (if bag.dataAt > 0 then "\nข้อมูลเมื่อ " .. os.date("%H:%M:%S") else "")
+	-- เวลาที่ต่อท้ายต้องเป็น "เวลาที่ข้อมูลมา" (bag.dataAtText) ไม่ใช่ os.date ตอนนี้ เพราะ os.date
+	-- ในลูปเปลี่ยนทุก 1.5 วิ ทำให้เกตข้างล่างพังเสมอ = เขียน UI ทิ้งทุกรอบทั้งที่ข้อมูลไม่ได้เปลี่ยน
+	local bagShown = bag.text .. (if bag.dataAt > 0 then "\nข้อมูลเมื่อ " .. (bag.dataAtText or "-") else "")
 	if bagShown ~= bagLastShown then
 		bagLastShown = bagShown
 		bagText:Set(bagShown)
@@ -744,7 +767,7 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 	local b = (_G.__boxer or {})[pl.Name] or {}
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}
-	nowText:Set(string.format(
+	local nowShown = string.format(
 		"farm %s | boxer %s | แมท %s (%s) | เวลาแมทนี้ %s | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nสวนหลังหลบ %s (ลอง/รอด) ยิงสวน %s ลูก | ตัดเพราะเขาถอย %s | หลอกหลังหมัดเปิด %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
 		if cfg.farmOn then "ON" else "OFF",
 		short(b.ver or "ไม่รัน"),
@@ -776,7 +799,12 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 		tostring(a.pokes or 0),
 		tostring(a.arrivals or 0),
 		tostring(a.idled or 0)
-	))
+	)
+	-- เก็บค่าที่ Set ไปล่าสุดเทียบก่อน (สถานะเฝือ = ตัวเลขบนจอหยุดเดิน จึงต้องเทียบทุกจุด)
+	if nowShown ~= nowLastShown then
+		nowLastShown = nowShown
+		nowText:Set(nowShown)
+	end
 	local lines = {}
 	for _, src in ipairs({
 		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "done", "missed", "hops", "prize", "opp", "stall", "pd", "pdFire", "cut", "fop" } },
@@ -788,8 +816,16 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 			table.insert(lines, "  " .. line)
 		end
 	end
-	logBox:Set(table.concat(lines, "\n"))
+	local logShown = table.concat(lines, "\n")
+	if logShown ~= logLastShown then
+		logLastShown = logShown
+		logBox:Set(logShown)
+	end
 	-- ประวัติแมทข้าม reload ไม่ได้ (rec.history เก็บต่อ) แต่ถ้าเปลี่ยน accountrecord ใหม่จะว่าง
-	histBox:Set(table.concat(b.history or {}, "\n"))
+	local histShown = table.concat(b.history or {}, "\n")
+	if histShown ~= histLastShown then
+		histLastShown = histShown
+		histBox:Set(histShown)
+	end
 	task.wait(REFRESH)
 end

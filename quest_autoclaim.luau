@@ -37,7 +37,7 @@ _G.__quest = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.log = {}
-rec.ver = "v2.4"
+rec.ver = "v2.5"
 rec.stop = false
 rec.gen = (rec.gen or 0) + 1
 local myGen = rec.gen
@@ -60,8 +60,12 @@ local function note(msg)
 	end
 end
 
+-- หาจากลูกชั้นตรงก่อน (FindFirstChild แบบไม่ recur) ถ้าไม่มีค่อย recur เหมือนเดิม
+-- ปกติได้ instance เดิม เพราะชื่อลูกใต้ parent เดียวกันซ้ำกันไม่ได้ ถ้ามีชื่อซ้ำคนละชั้น
+-- ลำดับที่ recursion เจอไม่รับประกัน จึงบอกไม่ได้ว่าตัวไหน "ถูกต้อง" — แต่ลูกชั้นตรงคือตัวที่ UI ใช้จริง
+-- ประโยคหลักคือทาง recur ต้องเดิน descendants ทั้งใต้การ์ด ซึ่งคืองานหนักที่สุดของ claimable()
 local function textOf(inst, name)
-	local label = inst:FindFirstChild(name, true)
+	local label = inst:FindFirstChild(name) or inst:FindFirstChild(name, true)
 	local ok, value = pcall(function()
 		return label and label.Text
 	end)
@@ -114,11 +118,24 @@ end
 
 local skipSet = buildSkip()
 
-local function isProtected(key, title)
-	if skipSet[norm(title)] then
+-- memo ของ norm() ที่มีอายุแค่ 1 รอบของ claimTab (สร้างใหม่ทุกครั้งที่เรียก claimTab)
+-- norm() เป็น pure function = ค่าเดิมต้องได้ผลเดิมเสมอ เลยจำไว้ได้ปลอดภัย
+-- และไม่ค้างข้าม pass เพราะ skipSet ถูก buildSkip() ใหม่ทุก pass ที่โต๊ะ/สวิตช์ในเมนูอาจเปลี่ยน
+local function normCached(s, memo)
+	local raw = tostring(s or "")
+	local hit = memo[raw]
+	if hit == nil then
+		hit = norm(raw)
+		memo[raw] = hit
+	end
+	return hit
+end
+
+local function isProtected(key, title, memo)
+	if skipSet[normCached(title, memo)] then
 		return true
 	end
-	local slug = norm(key)
+	local slug = normCached(key, memo)
 	for name in pairs(skipSet) do
 		if #name > 3 and slug:find(name, 1, true) then
 			return true
@@ -127,7 +144,7 @@ local function isProtected(key, title)
 	return false
 end
 
-local function claimable()
+local function claimable(memo)
 	local out = {}
 	for _, holder in frame:GetChildren() do
 		local card = holder:FindFirstChildOfClass("ImageLabel") or holder
@@ -139,18 +156,30 @@ local function claimable()
 				title = title,
 				progress = textOf(card, "ProgressText"),
 				btn = btn,
-				prot = isProtected(holder.Name, title),
+				prot = isProtected(holder.Name, title, memo),
 			})
 		end
 	end
 	return out
 end
 
+-- ตรวจแค่ใบที่เพิ่งกดว่ายังกดได้อยู่ไหม แทนที่จะสแกนทั้ง frame เพื่อหาคำตอบคำเดียว
+-- เงื่อนไขเดียวกับที่ claimable() ใช้ตัดสินใบหนึ่งใบเป๊ะ ๆ (ชื่อลูกใน parent เดียวกันไม่ซ้ำ จึงชี้เป้าได้)
+local function stillClaimable(key)
+	local holder = frame:FindFirstChild(key)
+	if not holder then
+		return false
+	end
+	local card = holder:FindFirstChildOfClass("ImageLabel") or holder
+	local btn = card:FindFirstChild("ClaimButton")
+	return (btn ~= nil) and btn.Active
+end
+
 local function bulkCount()
 	if not (claimAll and claimAll.Visible and claimAll.Active) then
 		return 0
 	end
-	local badge = claimAll:FindFirstChild("Count", true)
+	local badge = claimAll:FindFirstChild("Count") or claimAll:FindFirstChild("Count", true)
 	if not badge then
 		return 1
 	end
@@ -164,7 +193,10 @@ local function claimTab(label)
 	local got = 0
 	local skipped = {}
 	local names = {}
-	for _, entry in claimable() do
+	-- memo + รายการที่สแกนไว้ ใช้เฉพาะใน claimTab ครั้งนี้ครั้งเดียว (อายุสั้นเท่าฟังก์ชัน)
+	local memo = {}
+	local scan = claimable(memo)
+	for _, entry in scan do
 		if entry.prot then
 			table.insert(names, entry.title)
 		end
@@ -182,15 +214,21 @@ local function claimTab(label)
 		end
 	end
 	local bulk = bulkCount()
+	-- ระหว่าง scan ข้างบนกับบรรทัดนี้ไม่มีการ yield ใด ๆ (bulkCount อ่าน property อย่างเดียว)
+	-- ถ้าไม่ได้กด claim-all จึงใช้รายการเดิมต่อได้เป๊ะ ๆ พอมีคลิก (หรือลองคลิก) ค่อยทิ้งแล้วสแกนใหม่
+	local pending = scan
 	if bulk > 0 and #names == 0 then
+		pending = nil
 		if click(claimAll) then
 			note(string.format("claim-all %d on %s", bulk, label))
 			task.wait(CLICK_GAP)
 		end
 	end
 	while got < MAX_PER_TAB and alive() do
+		local list = pending or claimable(memo)
+		pending = nil
 		local target
-		for _, entry in claimable() do
+		for _, entry in list do
 			-- เช็ค entry.prot ทุกรอบที่ดูรายการ เพราะ quest อาจเพิ่งกดได้ระหว่างวน
 			if (not entry.prot) and (not skipped[entry.key]) then
 				target = entry
@@ -202,12 +240,8 @@ local function claimTab(label)
 		end
 		click(target.btn)
 		task.wait(CLICK_GAP)
-		local still = false
-		for _, entry in claimable() do
-			if entry.key == target.key then
-				still = true
-			end
-		end
+		-- เดิมสแกนทั้ง frame เพื่อหา key เดียว = full scan ใบที่ 2 ต่อ 1 คลิก
+		local still = stillClaimable(target.key)
 		if still then
 			skipped[target.key] = true
 			note(string.format("stuck %s/%s, skipped", label, target.title))

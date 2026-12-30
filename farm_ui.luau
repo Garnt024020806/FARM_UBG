@@ -48,7 +48,10 @@ local DEFAULTS = {
 	pdHeavyOn = false,
 	noTurtleOn = false,
 	guardBreakOn = false,
-	guardLights = 2,
+	guardLights = 6,
+	-- 2 ตัวเลือกใหม่จาก tip research ปิดเป็นค่าเริ่มต้น
+	ultBreakOn = false,
+	adrGateOn = false,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -455,7 +458,7 @@ farmTab:CreateToggle({
 })
 farmTab:CreateSlider({
 	name = "เบาที่ลงก่อนสอยหนัก (ลูก)",
-	description = "ตัวเลข 2 ยังไม่เคยวัดในเกม ลองตั้ง 1-6 ได้ | ใช้กับสวิตช์ 'ตีเบาลดการ์ดก่อนต่อยหนัก' เท่านั้น",
+	description = "ตัวเลขยังไม่เคยวัดในเกมว่าต้องเบากี่ลูกถึงการ์ดพัง ค่าเริ่มต้น 6 = สอยหนักช้าที่สุด (หนักไม่ไปโดนการ์ดเต็มบ่อย) ลองตั้ง 1-6 ได้ | ใช้กับสวิตช์ 'ตีเบาลดการ์ดก่อนต่อยหนัก' เท่านั้น",
 	flag = "GuardLights",
 	range = { 1, 6 },
 	increment = 1,
@@ -463,6 +466,24 @@ farmTab:CreateSlider({
 	value = cfg.guardLights,
 	callback = function(v)
 		cfg.guardLights = v
+	end,
+})
+farmTab:CreateToggle({
+	name = "กดอันติตอนการ์ดเขาพัง",
+	description = "เปิด = พอเกมเขียน BlockBroken ไว้บนตัวเขา (การ์ดพัง) กดอันติทันทีตามที่คลิปแนะนำ (อันติลงตอนการ์ดพัง = ไม่ถูกบล็อก) | ปิด = กดตามเลือดตัวเองเหมือนเดิม | มีผลตั้งแต่แมทถัดไป",
+	flag = "UltBreakOn",
+	value = cfg.ultBreakOn,
+	callback = function(on)
+		cfg.ultBreakOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "งดหมัดหนักฟรีตอน adrenaline ต่ำ",
+	description = "เปิด = หลังหลบเนียน ถ้าหลอด adrenaline ต่ำกว่าครึ่ง ยิงหมัดเบาแทนหมัดหนักฟรี (หมัดหนักตอนหลอดไม่เต็มคือ damage ที่เขารักษาคืนได้ เกมลดให้ตามหลอด) | ปิด = ยิงหมัดหนักฟรีเสมอเหมือนเดิม | ใช้กับ 'หมัดหนักฟรีหลังหลบเนียน' | มีผลตั้งแต่แมทถัดไป",
+	flag = "AdrGateOn",
+	value = cfg.adrGateOn,
+	callback = function(on)
+		cfg.adrGateOn = on
 	end,
 })
 farmTab:CreateToggle({

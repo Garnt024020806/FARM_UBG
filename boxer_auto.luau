@@ -161,6 +161,9 @@ local DASH_RANGE = 9 -- ไกลกว่านี้ถือว่าเข�
 -- และเกมเขียนค่านี้ไว้ล่วงหน้า ~0.2-0.5 วิก่อนหมัดถึง = มีเวลาพอให้กด dash นำ (ใช้ DASH_LEAD ตัวเดิม)
 local PD_STRIKE = 0.6 -- หลบเนียนแล้วสวนภายในเวลานี้ (ข้ามเฉพาะหางการ์ด/การพักที่เราตั้งเอง)
 local PD_JUDGE = 0.4 -- เลยเวลาที่เกม predicted ว่าหมัดจะถึงไปแค่นี้ = ลูกนั้นพ้นไปแล้ว ใช้ตัดสินว่าหลบรอดไหม
+-- v1.43 tip: เกมชาร์จหลอด adrenaline (Adrenaline 0-1 บน CharacterData) หลังหมัดลง เบา 0.15/หนัก 0.2
+-- ตอนหลอดเต็มหมัดหนักที่ลงคือ damage จริงรักษาคืนไม่ได้เต็ม (ADR_AntiHealMult = 0) ถ้าหลอดไม่เต็มเกมลดให้ตามหลอด
+local ADR_MIN = 0.5 -- หลอด adrenaline ต่ำกว่านี้ = ยิงหมัดเบารอชาร์จแทนหมัดหนักฟรี (สวิตช์ adrGateOn)
 -- เขาถอย/แดชถอยระหว่างที่เราเหวี่ยง = หมัดจะไม่ถึงทั้งที่ตอนกดระยะพอ
 local FLY_TIME = 0.15 -- เวลาหมัดเดินทาง (วินาที) ใช้บวกระยะตอนที่เขาถอยออก
 local REWARD_WAIT = 10 -- รอดูกล่องหลังจบแมทแค่นี้ (กล่องจริงมักมาช้ากว่านี้ collectReward นับต่อให้)
@@ -220,7 +223,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.42"
+rec.ver = "v1.45"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -916,7 +919,10 @@ local function settings()
 		pdHeavyOn = farm.pdHeavyOn == true,
 		noTurtleOn = farm.noTurtleOn == true,
 		guardBreakOn = farm.guardBreakOn == true,
-		guardLights = math.max(1, math.min(6, tonumber(farm.guardLights) or 2)),
+		guardLights = math.max(1, math.min(6, tonumber(farm.guardLights) or 6)),
+		-- v1.43 2 ตัวเลือกใหม่จาก tip research: ปิดเป็นค่าเริ่มต้นทั้งคู่
+		ultBreakOn = farm.ultBreakOn == true,
+		adrGateOn = farm.adrGateOn == true,
 	}
 end
 
@@ -1156,6 +1162,12 @@ local function runMatch(s)
 	-- v1.41 ตัวนับของ 3 ฟีเจอร์ใหม่ ต้องอยู่นอก pcall เพื่อให้ snapshot ท้ายแมทอ่านค่าได้
 	local pdHvyN = 0
 	local guardLightsN, wasGuarding, lastShotHeavy, gbN = 0, false, false, 0
+	-- v1.43 ตัวนับ tip ใหม่: ult ตอนการ์ดเขาพัง / ค่า adrenaline+หลอด PD ตอนหน้าต่างหลบเปิด (เฉลี่ยท้ายแมท)
+	local ultBreakN = 0
+	local adrSum, adrN = 0, 0
+	local pdmSum, pdmN, pdmLastAt = 0, 0, 0
+	-- v1.45 นับหมัดหนักที่เราเองยิงออก (ของเดิมช่อง hvy = หมัดหนักที่เขาเหวี่ยงมา หาสาเหตุแพ้แลกหมัดไม่ได้ถ้าไม่มีเลขนี้)
+	local myHvyN = 0
 	-- pdb = สิทธิ์สวนหลังหลบเกิดแล้วแต่ยิงไม่ออก นับว่าเกตไหนกิน (นับหน้าต่างละครั้ง)
 	-- สาเหตุที่ต้องมี: จอ GARNT วัดสด pd=1/1 แต่ fire=0 = หลบรอดแล้วหมัดไม่ได้ออกจากมือ
 	local pdBlock, pdLogged = {}, false
@@ -1308,6 +1320,10 @@ local function runMatch(s)
 							rec.pdHvy = pdHvyN
 							rec.cut = cutN
 							rec.fop = string.format("%d/%d", fopN, fWinN)
+							-- v1.43 ตัวเลข tip ใหม่ให้เมนู/Status (ค่าเฉลี่ย 0-1 เก็บเศษไว้ คูณ 100 ตอนเขียนบรรทัด MATCH)
+							rec.ultBreak = ultBreakN
+							rec.adr = adrN > 0 and (adrSum / adrN) or 0
+							rec.pdm = pdmN > 0 and (pdmSum / pdmN) or 0
 							for k in pairs(STALL) do
 								STALL[k] = 0
 							end
@@ -1449,6 +1465,9 @@ local function runMatch(s)
 					-- ต้องอ่านจาก CharacterData: โฟลเดอร์ Occupied ของผู้เล่นอื่นไม่ replicate มา client เลย
 					-- วัดสด 7 วิ 113 ตัวอย่างตอนชกจริง = CharacterData.Stunned เป็น true 55 ครั้ง, Occupied.Stunned 0 ครั้ง
 					local oppStunned = (ocd and ocd.Stunned.Value) == true
+					-- v1.43 tip: เกมเขียน BlockBroken=true ไว้บนตัวคนที่การ์ดเพิ่งพัง (เห็นจาก client อื่นได้จริง
+					-- TutorialHandler ของเกมรอ GetAttributeChangedSignal ของคู่ต่อสู้) ใช้เป็นจังหวะกด ult ที่คลิปแนะนำ
+					local oppBlockBroken = (ochar and ochar:GetAttribute("BlockBroken")) == true
 					-- ตอนอีกฝ่ายหมดพลังเขาชกไม่ได้ ไม่ต้องรอหลบ (tired รวมไว้ที่นี่ = ได้สวนทันที)
 					local threat = threatLive and (not threatMiss) and now >= reactAt and (not tired)
 						and (not oppStunned)
@@ -1542,10 +1561,27 @@ local function runMatch(s)
 					end
 					-- หลังหลบเนียนให้สวนทันที (ผู้ใช้ขอ): เกมมี CounterWindow + คนเล่นกดชกตาม dodge จริง
 					local pdStrike = pdAt > 0 and now - pdAt <= PD_STRIKE
+					-- v1.43 tip: บันทึกหลอด PerfectDodgeMeter ตอนหน้าต่างหลบเปิด (หน้าต่างละครั้ง)
+					-- เกมตั้งเงื่อนไข CanPerfectDodge = หลอดต้อง >= Tendonitis.MinPDMeter (30) ตัวเลขนี้ไว้ดูว่าหลอดเราปกติอยู่แค่ไหน
+					if pdStrike and pdAt ~= pdmLastAt and cd:FindFirstChild("PerfectDodgeMeter") then
+						pdmLastAt = pdAt
+						pdmSum = pdmSum + cd.PerfectDodgeMeter.Value
+						pdmN = pdmN + 1
+					end
 					-- v1.41: หลบเนียนแล้วสวนด้วยหมัดหนักฟรี (ปิดเป็นค่าเริ่มต้น)
 					-- ต้องกัน easing ไว้ด้วย เพราะเงื่อนไข heavy ข้างล่างห้ามหมัดหนักทุกกรณีระหว่าง easing (ยกเว้น solo)
 					-- ถ้าไม่กันจะพังกติกาถ่วงจังหวะช่วงแรกให้ stats ดูไม่เป็นคน
+					local adren = cd:FindFirstChild("Adrenaline")
 					local pdFree = s.pdHeavyOn and pdStrike and (s.solo or (not easing))
+					if pdFree and adren then
+						adrSum = adrSum + adren.Value
+						adrN = adrN + 1
+						-- v1.43 tip: หลอด adrenaline ต่ำกว่าครึ่ง = หมัดหนักที่ลงส่วนใหญ่รักษาคืนได้
+						-- (เกมลด AntiHeal ตามหลอด) ยอมสละหมัดหนักฟรีเป็นหมัดเบาเพื่อชาร์จหลอดแทน (ปิดเป็นค่าเริ่มต้น)
+						if s.adrGateOn and adren.Value < ADR_MIN then
+							pdFree = false
+						end
+					end
 					if now < dodgeUntil and dodgeVec then
 						MOVE = dodgeVec
 					elseif cd.CanWalk.Value and not cd.Cutscene.Value and dist > 0.05 then
@@ -1567,7 +1603,10 @@ local function runMatch(s)
 					-- No turn-taking: waiting for the other glove to land first roughly halved how many
 					-- punches connected, which is what made a round run long.
 					-- ชกไวสุด (0.12 วิ) เมื่อเป็นผู้ชนะที่ตั้งไว้, กำลังไล่ chain หมัดที่ลง, หรืออีกฝ่ายหมดพลัง
-					local gapBase = if (iWin or chaining or tired or rushAll) then math.min(s.gap, WIN_GAP)
+					-- v1.44 เพิ่ม "อีกฝ่ายน็อค" เพราะวัดจากแมทจริง: แมทชนะมี stunP 64 แมทแพ้ 50
+					-- หน้าต่างสตันคือช่วงหมัดลง 85.7% ฟรีๆ ไม่เร่งจังหวะช่วงนี้ = แพ้โอกาสปิดแมท
+					-- v1.45 เร่งเหมือนกันตอนการ์ดเขาพัง (หน้าต่างที่หมัดเราไม่โดนบล็อก)
+					local gapBase = if (iWin or chaining or tired or rushAll or oppStunned or oppBlockBroken) then math.min(s.gap, WIN_GAP)
 						elseif easing then s.gap * easeMul else s.gap
 					-- สวนหมัด: ส่งทันทีที่อีกฝ่ายกำลังเหวี่ยงและหน้าต่างสวนของเขายังเปิด ไม่ต้องรอจังหวะ gap
 					-- v1.37 เพิ่มเส้นทางที่สอง: หลังหลบเนียน (pdStrike) ให้สวนเลย ยังอยู่ในกรอบเกม
@@ -1578,7 +1617,9 @@ local function runMatch(s)
 					local oppGuarding = (ocd and ocd.Blocking.Value) == true
 					-- v1.41 ต้องรู้ว่าเขายกการ์ดก่อนตัดสิน feint/heavy เพื่อนับหมัดเบาที่ลงตอนเขายกการ์ด
 					-- ยังไม่เคยวัดในเกมว่าต้องตีเบากี่ลูกถึงลดการ์ดหมด ตัวเลขในเมนูจึงเป็นแค่ค่าตั้งต้น
-					local warm = s.guardBreakOn and oppGuarding and (not oppStunned) and guardLightsN < s.guardLights
+					-- v1.45: การ์ดเขาพังแล้ว (BlockBroken) = ไม่ต้องชิปต่อ ปล่อยหนักซ้ำหน้าต่างนั้นได้เลย
+					local warm = s.guardBreakOn and oppGuarding and (not oppStunned) and (not oppBlockBroken)
+						and guardLightsN < s.guardLights
 					-- อัปเดตสถานะการ์ดทุก tick: เริ่มยกใหม่ = เริ่มนับ 0, ปล่อยการ์ด = ล้างตัวนับ
 					if not oppGuarding then guardLightsN, wasGuarding = 0, false elseif not wasGuarding then wasGuarding, guardLightsN = true, 0 end
 					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
@@ -1603,7 +1644,14 @@ local function runMatch(s)
 					-- เพราะหมัดหลอกคือ m1 ที่ตามด้วย m2 ตอน animation ยังวิ่ง ถ้าลูกเปิดเป็น m2 เลยจะไม่มีอะไรให้หลอก
 					-- ยกเว้นตอนที่ m2 มีค่ากว่าชัดเจน: เขา stun (หมัดลง 85.7%) หรือเขายกการ์ดรอ (m2 เจาะการ์ด)
 					local openFeint = s.feint and volley == 0 and (not oppStunned) and (not oppGuarding) and (not pdFree)
-					local heavy = pdFree or ((not openFeint) and ((not easing) or s.solo) and (oppStunned or oppGuarding or (not s.m1)
+					-- v1.44: หมัดกำลังบินหาเรา = ห้ามเริ่มหมัดหนักใหม่ (หนักตั้งแกว่งนาน แลกแล้วเราคือฝ่ายโดน)
+					-- วัดจาก 30 แมทจริง: แมทแพ้ hvy 27 + tradeP 35, แมทชนะ hvy 22 + tradeP 24 = เหนักเกินคือถูกสวน
+					-- หมัดเบาสวนได้ตามเดิม (เกมมี CounterWindow รองรับ) และหมัดหนักฟรีหลังหลบเนียนไม่โดนห้าม
+					-- เพราะหน้าต่างนั้นหมัดเขาหลุดไปแล้ว
+					local tradeRisk = threat and (not pdFree)
+					-- v1.45: ตอนการ์ดเขาพัง หนักลงเต็มไม่โดนบล็อก = ปล่อยได้แม้ยังไม่เข้าเงื่อนไขอื่น
+					local heavy = pdFree or ((not tradeRisk) and (not openFeint) and ((not easing) or s.solo)
+						and (oppStunned or oppBlockBroken or oppGuarding or (not s.m1)
 						or (pick and s.loserHeavy and not iWin)
 						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE))
 					-- v1.41 ระหว่างตีเบาลดการ์ด ห้ามออกหมัดหนักทุกเส้นทาง แต่ถ้า pdFree ทำงานพร้อมกันให้ pdFree ชนะ
@@ -1652,11 +1700,13 @@ local function runMatch(s)
 					end
 					-- อันติ: เกมยอมให้กดตอนพลังครบ 100 และไม่มี animation อันติค้างอยู่
 					-- กดตอนเลือดตัวเองเหลือตามที่ตั้ง (ของเดิมดูเลือดอีกฝ่าย = คนโดนรัวไม่ได้กด)
+					-- v1.43 tip: กดทันทีตอนการ์ดเขาพัง (BlockBroken) ตามที่คลิปแนะนำ = อันติลงไม่ถูกบล็อก (ปิดเป็นค่าเริ่มต้น)
+					local breakUlt = s.ultBreakOn and oppBlockBroken
 					local ult = false
 					if s.ult and ocd and canPunch and (not weary) and (not blocking) and dist <= s.range
 						and cd.UltimateEnergy.Value >= ULT_EN and now - lastUlt >= ULT_CD
 						and not me:GetAttribute("PerformingUltimate") then
-						ult = 100 * cd.Health.Value / math.max(1, cd.MaxHealth.Value) <= s.ultHp
+						ult = breakUlt or (100 * cd.Health.Value / math.max(1, cd.MaxHealth.Value) <= s.ultHp)
 					end
 					-- กด m2 แล้วต้องส่งคืนปุ่มด้วย ไม่งั้นเกมถือว่ายังกดค้าง (โค้ดเกมเรียก ReleaseHeavyAttackInput)
 					-- อันติบางสไตล์ (Ryu) เป็น 2 จังหวะ กด Q ครั้งเดียวได้แค่ท่าเปิด ต้องซ้ำอีกที
@@ -1683,10 +1733,15 @@ local function runMatch(s)
 							lastFire = now
 							ultRetryAt = now + 0.35
 							rec.ults = rec.ults + 1
-							note(string.format(
-								"ultimate, my hp %.0f%%",
-								100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value)
-							))
+							if breakUlt then
+								ultBreakN = ultBreakN + 1
+								note("ultimate, opp guard broken (BlockBroken)")
+							else
+								note(string.format(
+									"ultimate, my hp %.0f%%",
+									100 * ocd.Health.Value / math.max(1, ocd.MaxHealth.Value)
+								))
+							end
 						end
 					elseif due then
 						-- ตอนยกการ์ดเกมไม่รับหมัดตัวเอง เลยปล่อยการ์ดก่อนชกทุกครั้ง
@@ -1704,6 +1759,7 @@ local function runMatch(s)
 							end
 							if isHeavy then
 								releaseAt = now + HEAVY_HOLD
+								myHvyN = myHvyN + 1
 							end
 							-- v1.41 จำไว้ว่าลูกที่เพิ่งยิงเป็นหมัดหนักไหม ไว้รู้ตอนหมัดลงว่าเป็นเบาลดการ์ดหรือไม่
 							lastShotHeavy = isHeavy
@@ -1822,12 +1878,15 @@ local function runMatch(s)
 			table.insert(why, k .. " x" .. v)
 		end
 		table.sort(why)
-		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s",
+		-- v1.43 ค่าเฉลี่ยหลอด adrenaline (0-1) กับหลอด PerfectDodgeMeter ตอนหน้าต่างหลบเปิด (คูณ 100 เป็นเปอร์เซ็นต์)
+		local adrAvg = adrN > 0 and math.floor(100 * adrSum / adrN + 0.5) or 0
+		local pdmAvg = pdmN > 0 and math.floor(pdmSum / pdmN + 0.5) or 0
+		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s",
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
 			tostring(stunFire), tostring(tradeFire), tostring(threatSeen), tostring(threatHvy),
 			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(pdHvyN), tostring(cutN), tostring(fopN), tostring(fWinN),
-			if #why > 0 then table.concat(why, ",") else "-", tostring(gbN))
+			if #why > 0 then table.concat(why, ",") else "-", tostring(gbN), tostring(ultBreakN), tostring(adrAvg), tostring(pdmAvg), tostring(myHvyN))
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))

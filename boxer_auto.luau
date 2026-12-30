@@ -4,11 +4,15 @@
 -- starts, so changing a slider mid-round cannot mix two rule sets inside one scoreline. The constants
 -- below are the fallbacks used when the menu is not loaded, so this file still runs on its own.
 -- NOTE Ring.Stats.PlayerX.Knockdowns counts knockdowns that player INFLICTED, first to 3 wins.
--- Counters were tried and dropped: the game only scores a hit as a counter when it lands inside the
--- victim's own swing window (Modules.Combat.CounterWindow), and timed throws from a script land either
--- too early or too late (3 matches: 1 counter per ~50 landed gloves). Hitman also multiplies a counter
--- by only 1.2, so it barely changes the damage. What shortens a round is landing more gloves, so both
--- fighters swing on their own clock instead of waiting for the other one's turn.
+-- Counters are still wired up and ON by default (menu toggle "counter สวนหมัด"), but they are not worth
+-- planning around: the game only scores a hit as a counter when it lands inside the victim's own swing
+-- window (Modules.Combat.CounterWindow), and timed throws from a script land either too early or too late
+-- (3 matches: 1 counter per ~50 landed gloves). Hitman multiplies a counter by only 1.2, so it barely
+-- changes the damage. Throwing into the window costs nothing extra, so the script keeps doing it, but it
+-- never waits for that window: what shortens a round is landing more gloves, so both fighters swing on
+-- their own clock instead of taking turns.
+-- rec.counters only counts punches thrown while that window was open, not hits the game confirmed as
+-- counters, and it shows on the Status tab only (it is not written to the MATCH line in the stats file).
 
 local pl = game.Players.LocalPlayer
 
@@ -216,7 +220,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.40"
+rec.ver = "v1.42"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -908,6 +912,11 @@ local function settings()
 		feint = farm.feintOn ~= false,
 		ult = farm.ultOn ~= false,
 		ultHp = tonumber(farm.ultHp) or ULT_HP,
+		-- v1.41 3 ตัวเลือกใหม่: ค่าเริ่มต้นปิดหมด เปิดเมื่อเมนูสั่งเท่านั้น
+		pdHeavyOn = farm.pdHeavyOn == true,
+		noTurtleOn = farm.noTurtleOn == true,
+		guardBreakOn = farm.guardBreakOn == true,
+		guardLights = math.max(1, math.min(6, tonumber(farm.guardLights) or 2)),
 	}
 end
 
@@ -1144,6 +1153,9 @@ local function runMatch(s)
 	-- pdFire = หมัดที่ยิงตอนเพิ่งหลบเนียน (สวนทันที) / cut = ครั้งที่ถูกเกต "ตีไม่ถึง" กันไว้
 	-- fop = หมัดหลอกที่ลูกเปิดชุด / fWin = ในจำนวนนั้นที่เกมยังมี TimeForFeint เปิดอยู่
 	local pdTry, pdOk, pdFire, cutN, fopN, fWinN = 0, 0, 0, 0, 0, 0
+	-- v1.41 ตัวนับของ 3 ฟีเจอร์ใหม่ ต้องอยู่นอก pcall เพื่อให้ snapshot ท้ายแมทอ่านค่าได้
+	local pdHvyN = 0
+	local guardLightsN, wasGuarding, lastShotHeavy, gbN = 0, false, false, 0
 	-- pdb = สิทธิ์สวนหลังหลบเกิดแล้วแต่ยิงไม่ออก นับว่าเกตไหนกิน (นับหน้าต่างละครั้ง)
 	-- สาเหตุที่ต้องมี: จอ GARNT วัดสด pd=1/1 แต่ fire=0 = หลบรอดแล้วหมัดไม่ได้ออกจากมือ
 	local pdBlock, pdLogged = {}, false
@@ -1293,6 +1305,7 @@ local function runMatch(s)
 							-- ให้เมนู/Status เห็นกลไกใหม่เป็นตัวเลขสด ไม่ใช่ต้องไปอ่านไฟล์ stats
 							rec.pd = string.format("%d/%d", pdTry, pdOk)
 							rec.pdFire = pdFire
+							rec.pdHvy = pdHvyN
 							rec.cut = cutN
 							rec.fop = string.format("%d/%d", fopN, fWinN)
 							for k in pairs(STALL) do
@@ -1349,6 +1362,12 @@ local function runMatch(s)
 					local lnd, pw = myStats.Landed.Value, myStats.PowerLanded.Value
 					if lastLanded and lnd > lastLanded then
 						landedAt = now
+						-- v1.41: หมัดลงตอนเขายกการ์ด = นับลดการ์ด 1 ลูก (นับเฉพาะ tick ที่หมัดลงจริง)
+						-- ตัวเลขนี้เป็นค่าประมาณ: เกมบอกแค่ยอดหมัดลงสะสม ไม่บอกว่าเป็นเบาหรือหนัก
+						-- จึงดูชนิดของหมัดที่เพิ่งยิงล่าสุด (lastShotHeavy) แทน
+						if s.guardBreakOn and wasGuarding and (not lastShotHeavy) then
+							guardLightsN = guardLightsN + 1
+						end
 					end
 					lastLanded = lnd
 					-- v1.35: ตัวนับ T/L/P ต้องสดตอนจบแมท ของเดิมอัปเดตแค่ทุก 8 วินาที หางแมทจึงหายไป
@@ -1389,7 +1408,8 @@ local function runMatch(s)
 					-- คนโดนรัวให้ยกการ์ดค้าง (แล้วสวนตอนอีกฝ่ายหมดพลัง) ไม่ต้องสลับไปมาทุก tick
 					-- solo ใช้ค่าเดียวกับโหมดนัว: วัด stall ในเซิร์ฟจริง (23:32 จอ BURNING) turtle 29-42%
 					-- + threat 20-32% = ครึ่งหนึ่งของเวลาแมทหายไปกับการไม่ชก ทั้งที่คนจริงค้างการ์ด 1-3%
-					local turtle = (now - hurtAt <= (if (rushAll or s.solo) then TURTLE_RUSH else HIT_KEEP)) and (not tired)
+					-- v1.41 เปิด noTurtleOn = ไม่ค้างการ์ดหลังโดนหมัด (การกันยังทำงานผ่าน threat เหมือนเดิม)
+					local turtle = (not s.noTurtleOn) and (now - hurtAt <= (if (rushAll or s.solo) then TURTLE_RUSH else HIT_KEEP)) and (not tired)
 					local me = hrp.Parent
 					-- อีกฝ่ายกำลังเหวี่ยงหมัด = อ่านจาก attribute ที่เกมตั้งบนตัวละครเขา (ไม่ใช่ค่าใน Occupied ของเรา)
 					-- วัดสด v1.36: ค่านี้เป็น timestamp ไม่ใช่ bool และจะหายภายใน ~0.6 วิหลังหมัดออก
@@ -1522,6 +1542,10 @@ local function runMatch(s)
 					end
 					-- หลังหลบเนียนให้สวนทันที (ผู้ใช้ขอ): เกมมี CounterWindow + คนเล่นกดชกตาม dodge จริง
 					local pdStrike = pdAt > 0 and now - pdAt <= PD_STRIKE
+					-- v1.41: หลบเนียนแล้วสวนด้วยหมัดหนักฟรี (ปิดเป็นค่าเริ่มต้น)
+					-- ต้องกัน easing ไว้ด้วย เพราะเงื่อนไข heavy ข้างล่างห้ามหมัดหนักทุกกรณีระหว่าง easing (ยกเว้น solo)
+					-- ถ้าไม่กันจะพังกติกาถ่วงจังหวะช่วงแรกให้ stats ดูไม่เป็นคน
+					local pdFree = s.pdHeavyOn and pdStrike and (s.solo or (not easing))
 					if now < dodgeUntil and dodgeVec then
 						MOVE = dodgeVec
 					elseif cd.CanWalk.Value and not cd.Cutscene.Value and dist > 0.05 then
@@ -1550,13 +1574,19 @@ local function runMatch(s)
 					-- เพราะเกมมี CounterWindow รองรับคนกดชกตามหลัง dodge อยู่แล้ว (ใช้ปุ่มเดียวกับที่คนกด)
 					local counter = (not passive) and canPunch and dist <= s.range
 						and ((s.counter and swing and CounterWindow.IsOpen(ochar)) or (s.dash and pdStrike))
+					-- ของเดิมอ่านจาก Occupied ซึ่งไม่ replicate สำหรับผู้เล่นอื่น = เงื่อนไขนี้ false ตลอด (m2 ไม่เคยถูกเลือกเพราะเขายกการ์ด)
+					local oppGuarding = (ocd and ocd.Blocking.Value) == true
+					-- v1.41 ต้องรู้ว่าเขายกการ์ดก่อนตัดสิน feint/heavy เพื่อนับหมัดเบาที่ลงตอนเขายกการ์ด
+					-- ยังไม่เคยวัดในเกมว่าต้องตีเบากี่ลูกถึงลดการ์ดหมด ตัวเลขในเมนูจึงเป็นแค่ค่าตั้งต้น
+					local warm = s.guardBreakOn and oppGuarding and (not oppStunned) and guardLightsN < s.guardLights
+					-- อัปเดตสถานะการ์ดทุก tick: เริ่มยกใหม่ = เริ่มนับ 0, ปล่อยการ์ด = ล้างตัวนับ
+					if not oppGuarding then guardLightsN, wasGuarding = 0, false elseif not wasGuarding then wasGuarding, guardLightsN = true, 0 end
 					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
 					local since = now - lastFire
 					local feint = s.feint and (not passive) and (not easing) and dist <= s.range and occ.Punching.Value
 						and (not occ.Stunned.Value) and (not occ.Dashing.Value)
 						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
-					-- ของเดิมอ่านจาก Occupied ซึ่งไม่ replicate สำหรับผู้เล่นอื่น = เงื่อนไขนี้ false ตลอด (m2 ไม่เคยถูกเลือกเพราะเขายกการ์ด)
-					local oppGuarding = (ocd and ocd.Blocking.Value) == true
+						and (not pdFree) and (not warm)
 					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
 					-- บวกอีกข้อ: ฝ่ายที่ต้องทำ knockdown ให้ครบโควตา ต่อยหนักตั้งแต่ต้น เพราะหมัดเบา
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
@@ -1572,10 +1602,15 @@ local function runMatch(s)
 					-- v1.37 ลูกแรกของชุดต้องเป็นหมัดเบา (ผู้ใช้ขอ "หมัดหลอกตอนเปิดหมัดครั้งแรก")
 					-- เพราะหมัดหลอกคือ m1 ที่ตามด้วย m2 ตอน animation ยังวิ่ง ถ้าลูกเปิดเป็น m2 เลยจะไม่มีอะไรให้หลอก
 					-- ยกเว้นตอนที่ m2 มีค่ากว่าชัดเจน: เขา stun (หมัดลง 85.7%) หรือเขายกการ์ดรอ (m2 เจาะการ์ด)
-					local openFeint = s.feint and volley == 0 and (not oppStunned) and (not oppGuarding)
-					local heavy = (not openFeint) and ((not easing) or s.solo) and (oppStunned or oppGuarding or (not s.m1)
+					local openFeint = s.feint and volley == 0 and (not oppStunned) and (not oppGuarding) and (not pdFree)
+					local heavy = pdFree or ((not openFeint) and ((not easing) or s.solo) and (oppStunned or oppGuarding or (not s.m1)
 						or (pick and s.loserHeavy and not iWin)
-						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE)
+						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE))
+					-- v1.41 ระหว่างตีเบาลดการ์ด ห้ามออกหมัดหนักทุกเส้นทาง แต่ถ้า pdFree ทำงานพร้อมกันให้ pdFree ชนะ
+					-- เพราะหมัดหนักฟรีหลังหลบเนียนกันไม่ได้อยู่แล้ว และการ์ดไม่นับตอนนั้น
+					if warm and (not pdFree) then
+						heavy = false
+					end
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
 					-- ถ้าไม่ให้ ลูปชกจะชนะทุก tick การ์ดเลยไม่เคยยก (เทสต์จริง Defended = 0 ทั้งแมท)
 					-- เขายกการ์ดค้างอยู่ก็ชกต่อได้ถ้าอีกฝ่ายน็อค (guardUntil คือหางการ์ดรอบก่อน ไม่ใช่กติกาเกม)
@@ -1670,6 +1705,12 @@ local function runMatch(s)
 							if isHeavy then
 								releaseAt = now + HEAVY_HOLD
 							end
+							-- v1.41 จำไว้ว่าลูกที่เพิ่งยิงเป็นหมัดหนักไหม ไว้รู้ตอนหมัดลงว่าเป็นเบาลดการ์ดหรือไม่
+							lastShotHeavy = isHeavy
+							-- v1.41 นับหมัดหนักที่ยิงใส่การ์ด (ไว้ดูใน stats ว่าโหมดลดการ์ดทำงานจริง)
+							if s.guardBreakOn and oppGuarding and isHeavy then
+								gbN = gbN + 1
+							end
 							lastFire = now
 							rec.punches = rec.punches + 1
 							if feint then
@@ -1692,6 +1733,10 @@ local function runMatch(s)
 							end
 							if pdStrike then
 								pdFire = pdFire + 1
+							end
+							-- v1.41 นับหมัดหนักฟรีหลังหลบเนียนที่ยิงออกจริง (ไว้ดูใน stats)
+							if pdFree then
+								pdHvyN = pdHvyN + 1
 							end
 							if counter then
 								rec.counters = rec.counters + 1
@@ -1777,12 +1822,12 @@ local function runMatch(s)
 			table.insert(why, k .. " x" .. v)
 		end
 		table.sort(why)
-		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s cut %s fop %s/%s pdb %s",
+		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s",
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
 			tostring(stunFire), tostring(tradeFire), tostring(threatSeen), tostring(threatHvy),
-			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(cutN), tostring(fopN), tostring(fWinN),
-			if #why > 0 then table.concat(why, ",") else "-")
+			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(pdHvyN), tostring(cutN), tostring(fopN), tostring(fWinN),
+			if #why > 0 then table.concat(why, ",") else "-", tostring(gbN))
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))

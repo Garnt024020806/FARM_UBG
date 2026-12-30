@@ -44,6 +44,11 @@ local DEFAULTS = {
 	feintOn = true,
 	ultOn = true,
 	ultHp = 45,
+	-- 3 ตัวเลือกใหม่ ปิดเป็นค่าเริ่มต้นทั้งหมด = ทำงานเหมือนเดิม
+	pdHeavyOn = false,
+	noTurtleOn = false,
+	guardBreakOn = false,
+	guardLights = 2,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -373,7 +378,7 @@ farmTab:CreateToggle({
 })
 
 -- ของที่ทำได้ตอนชก (เกมสุ่มกล่องรางวัลให้หลังจบแมท script นับให้ในแท็บ Status)
-farmTab:CreateSection({ name = "ระหว่างชก (ปิดแล้วมีผลทันที)" })
+farmTab:CreateSection({ name = "ระหว่างชก (ปรับแล้วเริ่มใช้ตั้งแต่แมทถัดไป)" })
 farmTab:CreateToggle({
 	name = "M1 รัว",
 	description = "เปิด = ต่อยหมัดเบาถี่ๆ ตลอด ปิด = สลับหนักเบา (หมัดหนักเร็วกว่าแต่หนืดกว่า)",
@@ -393,6 +398,15 @@ farmTab:CreateToggle({
 	end,
 })
 farmTab:CreateToggle({
+	name = "ไม่ค้างการ์ดหลังโดนหมัด",
+	description = "เปิด = กันเฉพาะตอนมีหมัดจะถึงจริง ไม่ค้างการ์ดครึ่งวินาทีหลังโดน จึงชกกลับได้ทันที | ปิด = เหมือนเดิม | มีผลตั้งแต่แมทถัดไป",
+	flag = "NoTurtleOn",
+	value = cfg.noTurtleOn,
+	callback = function(on)
+		cfg.noTurtleOn = on
+	end,
+})
+farmTab:CreateToggle({
 	name = "dash หลบหมัด + สวนทันที",
 	description = "รออีกฝ่ายเหวี่ยงก่อน พอเกมเปิดหน้าต่างหลบ (IncomingDodgeOpens/Closes กว้าง ~0.13 วิ) "
 		.. "จะ dash ตามทิศที่เกมบอก แล้วตามด้วยหมัดสวนทันทีไม่ต้องรอจังหวะ",
@@ -400,6 +414,15 @@ farmTab:CreateToggle({
 	value = cfg.dashOn,
 	callback = function(on)
 		cfg.dashOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "หมัดหนักฟรีหลังหลบเนียน",
+	description = "เปิด = หลบเนียนแล้วสวนด้วยหมัดหนักทันที ไม่สุ่มเป็นเบา (ระหว่างถ่วงจังหวะยังไม่ใช้) | ปิด = เหมือนเดิม | มีผลตั้งแต่แมทถัดไป",
+	flag = "PdHeavyOn",
+	value = cfg.pdHeavyOn,
+	callback = function(on)
+		cfg.pdHeavyOn = on
 	end,
 })
 farmTab:CreateToggle({
@@ -419,6 +442,27 @@ farmTab:CreateToggle({
 	value = cfg.feintOn,
 	callback = function(on)
 		cfg.feintOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ตีเบาลดการ์ดก่อนต่อยหนัก",
+	description = "เปิด = ตอนเขายกการ์ด จะต่อยเบาให้ลงก่อนจนครบจำนวนที่ตั้ง แล้วค่อยออกหมัดหนัก (ตามกติกาเกม: เบาใช้ลดการ์ด หนักไว้ปิดชุดและทำ damage ที่รักษาไม่ได้) | ปิด = สอยหนักใส่การ์ดทันทีเหมือนเดิม | มีผลตั้งแต่แมทถัดไป",
+	flag = "GuardBreakOn",
+	value = cfg.guardBreakOn,
+	callback = function(on)
+		cfg.guardBreakOn = on
+	end,
+})
+farmTab:CreateSlider({
+	name = "เบาที่ลงก่อนสอยหนัก (ลูก)",
+	description = "ตัวเลข 2 ยังไม่เคยวัดในเกม ลองตั้ง 1-6 ได้ | ใช้กับสวิตช์ 'ตีเบาลดการ์ดก่อนต่อยหนัก' เท่านั้น",
+	flag = "GuardLights",
+	range = { 1, 6 },
+	increment = 1,
+	suffix = " ลูก",
+	value = cfg.guardLights,
+	callback = function(v)
+		cfg.guardLights = v
 	end,
 })
 farmTab:CreateToggle({

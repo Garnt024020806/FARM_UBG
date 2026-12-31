@@ -100,6 +100,7 @@ local WINNER_NAME = "none"
 local RING_ID = 1
 local PUNCH_RANGE = 6.5
 local WALK_RANGE = 6.0
+local WALK_MARGIN = 0.4 -- v1.49: จุดหยุดเดินต้องล้ำขอบที่หมัดลงจริง ไม่งั้นช่วงกลาง = ไม่เดินก็ไม่ชก
 local LOSER_KD = 1
 -- ตัวคูณจังหวะช้าตอนผู้ชนะประคองสกอร์ (12 = ลาก 6.5 นาที, 6 = วัดจริง 478 วิและผู้ชนะที่ตั้งไว้แพ้ 1-3)
 local EASE_GAP = 2
@@ -193,6 +194,7 @@ local PD_JUDGE = 0.4 -- เลยเวลาที่เกม predicted ว่
 local ADR_MIN = 0.5 -- หลอด adrenaline ต่ำกว่านี้ = ยิงหมัดเบารอชาร์จแทนหมัดหนักฟรี (สวิตช์ adrGateOn)
 -- เขาถอย/แดชถอยระหว่างที่เราเหวี่ยง = หมัดจะไม่ถึงทั้งที่ตอนกดระยะพอ
 local FLY_TIME = 0.15 -- เวลาหมัดเดินทาง (วินาที) ใช้บวกระยะตอนที่เขาถอยออก
+local REACH_LAG = 0.35 -- v1.49: เวลาจริงจากสั่งชกจนหมัดลง (probe 3 จอ: เฉลี่ย 0.35-0.40 max 0.72)
 -- v1.47 เกณฑ์จากตัวเลขที่วัดสดตอนชกจริง: หมัดเบาที่อีกฝ่ายบล็อกได้ลดหลอดการ์ด ~4 ต่อลูก
 -- หมัดหนักลด ~12-16 ต่อลูก (หลอดเต็มเห็นค่า 43) และหลอดลดเฉพาะตอน Blocking=true เท่านั้น
 -- หมัดที่ลงตอนเขาไม่ยกการ์ดไม่ลดหลอด = เกณฑ์นี้ใช้ตัดสิน "อีกไม่กี่หมัดการ์ดพัง" ไม่ใช่ "หมัดเดียวพัง"
@@ -271,7 +273,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.48"
+rec.ver = "v1.49"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -1040,6 +1042,8 @@ local function settings()
 		mixOn = farm.mixOn == true,
 		pdM1On = farm.pdM1On == true,
 		dashPunishOn = farm.dashPunishOn == true,
+		-- v1.49: เกตเช็คระยะก่อนต่อย ใช้ lag ที่วัดจริงแทน 0.15 (ปิดเป็นค่าเริ่มต้น)
+		reachGateOn = farm.reachGateOn == true,
 	}
 end
 
@@ -1061,7 +1065,7 @@ local function cfgText(s)
 		bit("pdH", s.pdHeavyOn), bit("nt", s.noTurtleOn), bit("gb", s.guardBreakOn),
 		"gl" .. tostring(s.guardLights), bit("ub", s.ultBreakOn), bit("adr", s.adrGateOn),
 		bit("gm", s.guardMeterOn), bit("pm", s.pdMeterOn), bit("sm", s.stamMeterOn),
-		bit("mx", s.mixOn), bit("p1", s.pdM1On), bit("dp", s.dashPunishOn),
+		bit("mx", s.mixOn), bit("p1", s.pdM1On), bit("dp", s.dashPunishOn), bit("rch", s.reachGateOn),
 		bit("solo", s.solo), bit("near", s.ringNearest), bit("hop", s.hop), "ring" .. tostring(s.ring),
 	}, "/")
 end
@@ -1395,6 +1399,7 @@ local function runMatch(s)
 		-- ความเร็วที่ระยะระหว่างสองคนเปลี่ยน (บวก = เขาถอยออก) คำนวณจาก position ล้วน
 		-- เพราะ attribute ที่น่าจะใช้ได้ค้างค่าเดิมทั้งแมท (CachedDashVelocity = ค่าเดียวใน 21/21 หมัดที่วัด)
 		local pDist, pClock = nil, 0
+		local vSmooth = nil -- ค่าเฉลี่ยของ vRad ใช้เฉพาะ reachGateOn (lag ยาวขึ้น เลยต้องอ่านแนวโน้มไม่ใช่ tick เดี่ยว)
 		-- จำหน้าต่างหลบที่เกมเปิดให้ (openAt เป็น ID ของรอบ) กัน dash ซ้ำรอบเดียวกัน + กันนับ pd สองครั้ง
 		local pdKey, pdAt = 0, 0
 		while alive() and farm.farmOn ~= false do
@@ -1770,13 +1775,22 @@ local function runMatch(s)
 					-- ความเร็วที่ระยะระหว่างสองคนเปลี่ยน: บวก = เขาถอยออก, ลบ = เขาเดิน/แดชเข้ามา
 					-- วัด 21 หมัด ได้ตั้งแต่ -32.7 ถึง +1.5 studs/วิ = มี dash เข้า-ออกจริง ไม่ใช่แค่เดิน
 					local vRad = 0
-					if pDist and now - pClock > 0.001 then
-						vRad = (dist - pDist) / (now - pClock)
+					local loopDt = if pClock > 0 then now - pClock else 0
+					if pDist and loopDt > 0.001 then
+						local raw = (dist - pDist) / loopDt
+						-- เกตใหม่คูณค่านี้กับ lag ที่ยาวขึ้น noise จาก loop สั้น ๆ จึงถูกทำให้เรียบก่อนใช้
+						vRad = if (s.reachGateOn and vSmooth) then vSmooth * 0.6 + raw * 0.4 else raw
+						if s.reachGateOn then
+							vSmooth = vRad
+						end
 					end
 					pDist, pClock = dist, now
 					-- เกต "ตีไม่ถึงแน่ๆ": ระยะตอนนี้ + ระยะที่เขาจะถอยต่อระหว่างหมัดเดินทาง ยังไกลกว่าขอบที่เกมรับได้
 					-- ข้ามตอนเขา stun เพราะตอนนั้นเขาถอยเองไม่ได้ (ระยะที่เปลี่ยน = knockback ไม่ใช่การหนี)
-					local cut = (not oppStunned) and vRad > 0 and (dist + vRad * FLY_TIME) > s.range
+					-- v1.49 (reachGateOn): lag = เวลาตั้งแต่ตัดสินใจจนหมัดลงจริง วัดจาก probe ได้เฉลี่ย 0.35 วิ
+					-- (max 0.72) ค่าเดิม 0.15 ต่ำกว่าจริง 2.3 เท่า ตอนเขาถอยจึงคำนวณสั้นไป = ต่อยอากาศแล้วติด endlag
+					local lag = if s.reachGateOn then math.max(REACH_LAG, loopDt * 2) else FLY_TIME
+					local cut = (not oppStunned) and vRad > 0 and (dist + vRad * lag) > s.range
 					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้
 					-- หน้าต่าง perfect dodge มีอายุ 0.13 วิ จึงลด cooldown จากโหมดคน (2.5) เหลือค่าปกติเฉพาะรอบนั้น
 					local wantDash = s.dash and (not passive) and (not ultIn) and dodgeRoll
@@ -1855,7 +1869,9 @@ local function runMatch(s)
 							MOVE = if dist < BACK_DIST then stickAlong((-toOpp.Unit + Vector3.yAxis:Cross(toOpp.Unit) * side).Unit) else Vector3.zero
 						else
 							-- Keep the pocket: step back in when pushed out of reach, hold ground inside it.
-							MOVE = if dist > WALK_RANGE then stickAlong(toOpp.Unit) else Vector3.zero
+							-- v1.49: ขอบเดินเข้าผูกกับระยะที่หมัดลงจริง (s.range) ไม่ใช่ค่าคงที่ 6.0
+							-- ไม่งั้นพอตั้ง rng ต่ำกว่า 6 ช่วงระหว่าง rng ถึง 6.0 = ไม่เดินเข้า แล้วก็ไม่ได้ชก ยืนเฉย
+							MOVE = if dist > math.min(WALK_RANGE, s.range - WALK_MARGIN) then stickAlong(toOpp.Unit) else Vector3.zero
 						end
 					else
 						MOVE = Vector3.zero

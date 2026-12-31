@@ -33,7 +33,8 @@ local DEFAULTS = {
 	ringNearest = true,
 	hopOn = true,
 	retreatOn = true,
-	punchRange = 6.5,
+	-- 5.0 = ขอบที่หมัดยังลงจริงจาก histogram (3.5-4.5 ลง 62%, เกิน 5.0 ลง 0-25%) ค่าเดิม 6.5 ต่อยอากาศ
+	punchRange = 5.0,
 	fireGap = 0.30,
 	punchRate = 0.7,
 	ringId = 1,
@@ -60,6 +61,7 @@ local DEFAULTS = {
 	mixOn = false,
 	pdM1On = false,
 	dashPunishOn = false,
+	reachGateOn = false,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -556,6 +558,15 @@ farmTab:CreateToggle({
 	value = cfg.dashPunishOn,
 	callback = function(on)
 		cfg.dashPunishOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "เช็คระยะก่อนต่อย (lag จริง 0.35 วิ)",
+	description = "เปิด = ก่อนส่งหมัด วัดระยะที่อีกฝ่ายจะถอยออกไปด้วยเวลาจริงตั้งแต่สั่งจนหมัดลง (probe 3 จอวัดได้เฉลี่ย 0.35-0.40 วิ max 0.72 ไม่ใช่ 0.15 ที่ตั้งไว้เดิม) แล้วเกลี่ยความเร็วถอยด้วยค่าเฉลี่ย ถ้า proj ยังพ้นขอบระยะ = ไม่ส่งหมัดลูกนั้น; ปิด = ใช้ 0.15 แบบเดิม; มีผลตั้งแต่แมทถัดไป",
+	flag = "ReachGateOn",
+	value = cfg.reachGateOn,
+	callback = function(on)
+		cfg.reachGateOn = on
 	end,
 })
 farmTab:CreateToggle({

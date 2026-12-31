@@ -37,7 +37,7 @@
 --   "ทับ Wolf Style" ทั้งที่ตั้ง Volk เพราะ DisplayName ของคีย์ Volk คือ "Wolf Style" คนละคำกัน)
 --   บั๊กเดียวกันนี้ทำให้โหมด "style ที่เจาะจง" ไม่เคยนับว่า hit ด้วย (เทียบ string == table)
 --
--- v1.3 เพิ่ม "ข้ามอนิเมชัน" ตามที่ใช้ request (ดักอ่านตอนเขากดปุ่มจริง 35+ ครั้ง)
+-- v1.3 เพิ่ม "ข้ามอนิเมชัน" ตามที่ขอมา (ดักอ่านตอนเขากดปุ่มจริง 35+ ครั้ง)
 --   วัดได้: กดปุ่ม -> push ที่มี field "Spin=true" กลับมาใน 0.08-0.12 วิ จากนั้นเกมค้าง
 --   Spinning=true อีก ~0.55-0.6 วิ purely เพื่อเล่นอนิเมชัน แล้วรอบถัดไปค่อยเริ่ม
 --   รวมเป็น ~0.65-0.75 วิ/สปิน ทั้งที่ของจริงเซิร์ฟตอบเกือบทันที
@@ -49,6 +49,20 @@
 --   - จังหวะลูปลดจาก 1 วิ เหลือ 0.3 วิตอนเปิดสวิตช์นี้
 --   ข้อจำกัดที่ต้องบอกตรงๆ: tween ที่วิ่งอยู่แล้วหยุดจากข้างนอกไม่ได้ (u122 เป็น local ใน
 --   Initialize) ดังนั้นภาพอนิเมชันอาจยังวิ่งต่อจนจบ แต่ script ไม่รอแล้ว = หมุนต่อทันที
+--
+-- v1.4 ยิงรัว 45 ครั้ง + เทสต์ล็อกช่องกับ client จริง (31 ธ.ค. 2026)
+--   1) rate-limit: script ยิง TrySpin ติดกัน 45 ครั้งห่างกันราว 0.4 วิ เซิร์ฟตอบครบทุกครั้ง
+--      ไม่มี SpinSelectionRejected สักครั้ง ไม่เจอหน่วง = เพดานยังเหลือเยอะ ไม่ต้องถอยจังหวะ
+--   2) บั๊กจริงของ "ล็อกช่อง": v1.3 ส่ง tostring(slot) เพราะอ่าน SlotScript แล้วเห็นชื่อฟังก์ชัน
+--      numbers_only แล้วนึกว่าได้ string แต่ตัว return คือ tonumber(v1) = number
+--      ผลคือเซิร์ฟทิ้งคำสั่งเงียบ ๆ แต่ log ยังเขียน "ล็อกช่อง 2 แล้ว" = รายงานเท็จ
+--      ทดสอบเทียบชัด ๆ: Fire(7) ทำให้ LockedStyleSlots 3,10,12,5,7 -> 3,10,12,5 (แล้วกลับมาเดิม)
+--      ส่วน Fire("7") ไม่เกิดอะไรเลย v1.4 จึงส่ง number แล้วรออ่าน LockedStyleSlots ยืนยันก่อน
+--      รายงานว่าล็อกติด ถ้าไม่ติดให้เขียนตรง ๆ ว่าล็อกไม่ติด
+--   3) ของแถมจากการเทสต์: RequestStyleShopState โดน BridgeNet2 rate-limit แบบเงียบ ๆ
+--      วัดได้ว่ายิงรัว 8 ครั้งรวดได้ reply 1 / ห่าง 0.5 วิ x6 = 2 / ห่าง 1 วิ x6 = 3 /
+--      ห่าง 2 วิ x4 = 3 = เพดานราว 1 ครั้งต่อ 1.5-2 วิ (TrySpin ไม่โดนที่ 0.4 วิ/ครั้ง)
+--      v1.4 ให้ refresh() รอจบช่อง 1.6 วิก่อนแล้วยิงทีเดียว แทนการยิงแล้วนั่งรอ timeout ฟรี
 
 local pl = game.Players.LocalPlayer
 if not pl then
@@ -62,6 +76,7 @@ local PUSH_WAIT = 5 -- รอปush แรกหลังขอ state
 local ASK_EVERY = 3 -- ระหว่างรอผล ถ้าเงียบเกินนี้ให้ขอ state ใหม่เอง (บางทีร้านปิดแล้วเกมไม่ push)
 local RETRY_WAIT = 6 -- ตอนยังหมุนไม่ได้ เว้นจังหวะก่อนลองใหม่ กันสถานะกระพริบ/ยิงรัว
 local SCAN_MISS = 5 -- ไม่เจอกรอบร้าน: เว้นห่าง ๆ ก่อนเดินหาใหม่ (recursive search ทั้ง PlayerGui แพง)
+local LOCK_WAIT = 4 -- รอนานสุดให้เซิร์ฟยืนยันว่าช่องเข้า LockedStyleSlots แล้ว หลังยิง TryToggleLockSlot
 local TIERS = { "Uncommon", "Rare", "Mythic", "Legendary", "Shiny" }
 -- ตัวเลขสำรองตอนอ่าน SpinPercent จากร้านไม่ได้ (ตรงกับที่ร้านโชว์ 31 ธ.ค. 2026)
 local TIER_PCT = { Uncommon = 63, Rare = 27, Mythic = 9, Legendary = 1, Shiny = 0.015 }
@@ -72,7 +87,12 @@ _G.__spin = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.log = rec.log or {}
-rec.ver = "v1.3"
+rec.ver = "v1.4"
+-- คนละ build กัน = log เดิมไม่ใช่หลักฐานของรอบนี้ ล้างทิ้งกันสับสนตอนอ่านแท็บ Status
+if rec.logVer ~= rec.ver then
+	rec.logVer = rec.ver
+	rec.log = {}
+end
 rec.stop = false
 rec.gen = (rec.gen or 0) + 1
 local myGen = rec.gen
@@ -197,7 +217,21 @@ local function ensureBridge()
 end
 
 -- ขอ state ใหม่จากเซิร์ฟ แล้วรอให้มี push เข้ามาคืน
+-- BridgeNet2 จำกัดความถี่ของ RequestStyleShopState แบบเงียบ ๆ (วัด 31 ธ.ค. 2026: ยิงรัว 8 ครั้ง
+-- ได้ reply แค่ 1 / ห่าง 0.5 วิ x6 = 2 / ห่าง 1 วิ x6 = 3 / ห่าง 2 วิ x4 = 3 = เพดาน ~1 ต่อ 1.5-2 วิ)
+-- การเรียกทับในช่วงที่ถูกจำกัดไม่ error มันแค่นิ่ง ผู้เรียกจึงเสียเวลา timeout ฟรี
+-- v1.4 รอให้จบช่องก่อนแล้วยิงทีเดียว หรือถ้าผู้เรียกรอไม่ไหวก็ตอบ false ไปตรง ๆ
+local REFRESH_GAP = 1.6
+local lastRefresh = -99
+
 local function refresh(maxWait)
+	local gap = REFRESH_GAP - (os.clock() - lastRefresh)
+	if gap > 0 then
+		if gap > (maxWait or PUSH_WAIT) then
+			return false
+		end
+		task.wait(gap)
+	end
 	local seen = state.rev
 	local ok = pcall(function()
 		RequestState:Fire()
@@ -205,6 +239,7 @@ local function refresh(maxWait)
 	if not ok then
 		return false
 	end
+	lastRefresh = os.clock()
 	local deadline = os.clock() + (maxWait or PUSH_WAIT)
 	while alive() and state.rev == seen and os.clock() < deadline do
 		task.wait(0.1)
@@ -441,13 +476,54 @@ local function skipReveal()
 end
 
 -- ล็อกช่องทันทีที่ได้ของที่ต้องการ เพราะการหมุนครั้งถัดไปจะทับช่องเดิมทิ้ง
--- เกมส่งตัวเลขเป็นข้อความ (numbers_only ของชื่อการ์ด) จึงส่งแบบเดียวกัน
+-- ต้องส่งเป็น NUMBER: numbers_only ใน SlotScript:33 ชื่อหลอก ค่าที่ return จริงคือ tonumber(v1)
+-- v1.3 ส่ง tostring(slot) ตามชื่อฟังก์ชัน = เซิร์ฟทิ้งเงียบ ๆ แต่ log ยังรายงานว่าล็อกสำเร็จ
+-- (พิสูจน์ 31 ธ.ค. 2026: Fire(7) ทำให้ LockedStyleSlots 3,10,12,5,7 -> 3,10,12,5แล้วยิงซ้ำก็กลับมาเดิม
+--  ส่วน Fire("7") ไม่ขยับเลย และการ์ด Slot7.IsLocked เปลี่ยนตามแบบ number เท่านั้น)
+-- เลยไม่รายงานจาก pcall ผ่าน/fail อย่างเดียว แต่รอให้เซิร์ฟยืนยันผ่าน state ก่อน
+local function lockState(slot)
+	local l = state.LockedStyleSlots
+	if type(l) ~= "table" then
+		return nil
+	end
+	local found = false
+	for _, n in pairs(l) do
+		if tonumber(n) == slot then
+			found = true
+		end
+	end
+	return found
+end
+
 local function tryLock(slot)
+	if lockState(slot) then
+		note("ช่อง " .. slot .. " ล็อกอยู่แล้ว")
+		return true
+	end
 	local ok, err = pcall(function()
-		TryToggleLockSlot:Fire(tostring(slot))
+		TryToggleLockSlot:Fire(slot)
 	end)
-	note(if ok then "ล็อกช่อง " .. slot .. " แล้ว หมุนครั้งหน้าจะไม่ทับของที่ได้"
-		else "ล็อกช่องไม่ได้ " .. tostring(err):sub(1, 70))
+	if not ok then
+		note("ยิงล็อกช่องไม่ได้ " .. tostring(err):sub(1, 70))
+		return false
+	end
+	local lastAsk = os.clock()
+	local deadline = os.clock() + LOCK_WAIT
+	while os.clock() < deadline do
+		if lockState(slot) then
+			note("ล็อกช่อง " .. slot .. " แล้ว (เซิร์ฟใส่ช่องนี้ใน LockedStyleSlots)")
+			return true
+		end
+		task.wait(0.15)
+		-- การล็อกทำให้เซิร์ฟ push เองหรือเปล่า ยังดักอ่านไม่ได้ (รอบนี้เห็นแต่ตอนเราขอ state)
+		-- จึงขอเองเป็นระยะถ้าเงียบ
+		if os.clock() - lastAsk > 1.2 then
+			lastAsk = os.clock()
+			refresh(1)
+		end
+	end
+	note("ยิงล็อกช่อง " .. slot .. " แล้วแต่เซิร์ฟไม่ตอบสนอง LockedStyleSlots ยังไม่เปลี่ยน")
+	return false
 end
 
 -- พิมพ์ state + ตารางที่อ่านได้ลง console (โหมด dump) ตอนอยากรู้ว่าเกมเห็นอะไรบ้าง
@@ -635,6 +711,7 @@ while alive() do
 		-- ได้ผลแล้วปลดล็อกอนิเมชันเลย อย่าเพิ่งปล่อยให้เห็น Spinning=true ค้าง
 		if skipReveal() then
 			skipped += 1
+			rec.skipped = skipped
 		end
 	end
 	if how == "rejected" then
@@ -667,9 +744,10 @@ while alive() do
 	note(string.format("ได้ %s (%s) | สัญญาณ: %s | %s | skip อนิเมชัน %d ครั้ง",
 		rec.last, gotTier, how, if hit then "ตรงตามที่ตั้ง" else "ไม่ตรงที่ตั้ง", skipped))
 	if hit and lockOnHit then
-		tryLock(slot)
+		local locked = tryLock(slot)
 		done = true
-		rec.status = "ได้ " .. rec.last .. " แล้วล็อกช่อง " .. slot .. " ไว้ หยุดรอบนี้"
+		rec.status = "ได้ " .. rec.last .. (if locked then " แล้วล็อกช่อง " .. slot .. " ไว้"
+			else " แต่ล็อกช่อง " .. slot .. " ไม่ติด (หมุนรอบใหม่ทับได้)") .. " หยุดรอบนี้"
 	end
 end
 

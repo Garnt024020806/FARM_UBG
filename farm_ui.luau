@@ -62,10 +62,9 @@ local DEFAULTS = {
 	spinMode = "style",
 	spinStyle = "Basic",
 	spinRarity = "Legendary",
-	spinSlot = 1,
 	spinMax = 40,
-	spinCash = 0,
 	spinEquip = true,
+	spinDump = false,
 }
 for key, value in pairs(DEFAULTS) do
 	if cfg[key] == nil then
@@ -765,49 +764,75 @@ afkTab:CreateSlider({
 
 -- Style spin ----------------------------------------------------------------
 -- หมุนสุ่ม style ในร้านจนได้ของที่ตั้ง (style_spin.luau เป็นคนทำงาน)
--- รายการ style อ่านจากตารางที่เกมมีอยู่จริง ถ้าอ่านไม่ทันตอนเมนูสร้าง จะมีแค่ Basic ให้เลือก
+-- ตาราง style + ระดับ + โอกาส = ตัวเลขที่หน้าร้านโชว์จริง (ผู้ใช้ capture 31 ธ.ค. 2026)
+-- v1.0 เคยใช้ QuickPlayLeaderboardStyleCatalog ซึ่งเป็นตารางของกระดานคะแนน quickplay
+-- มันไม่ตรงกับที่ร้านหมุนโชว์ (ร้านมีระดับ Shiny, ในนั้นไม่มี) farm_ui เป็นเจ้าของตารางนี้
+-- เพราะ dropdown ต้องมีรายการตั้งแต่ตอนสร้างเมนู แล้วส่งต่อให้ตัวทำงานผ่าน cfg.spinTable
 local spinTab = window:CreateTab({ name = "หมุน style", icon = 84750991656135 })
-local spinStyles = {}
-do
-	local ok, data = pcall(function()
-		local v = game:GetService("ReplicatedStorage"):FindFirstChild("QuickPlayLeaderboardStyleCatalog")
-		return game:GetService("HttpService"):JSONDecode(v.Value)
-	end)
-	if ok and type(data) == "table" and type(data.styles) == "table" then
-		for _, s in ipairs(data.styles) do
-			if type(s.id) == "string" and type(s.name) == "string" then
-				spinStyles[#spinStyles + 1] = { id = s.id, label = s.name .. " (" .. tostring(s.rarity or "?") .. ")" }
-			end
+local SPIN_TIERS = { "Uncommon", "Rare", "Mythic", "Legendary", "Shiny" }
+local SPIN_LIST = {
+	{ name = "Smash", tier = "Uncommon", pct = 12.6 },
+	{ name = "Long Guard", tier = "Uncommon", pct = 12.6 },
+	{ name = "Counter", tier = "Uncommon", pct = 12.6 },
+	{ name = "Turtle", tier = "Uncommon", pct = 12.6 },
+	{ name = "Basic", tier = "Uncommon", pct = 12.6 },
+	{ name = "Corkscrew", tier = "Rare", pct = 4.5 },
+	{ name = "Charge", tier = "Rare", pct = 4.5 },
+	{ name = "Hammer", tier = "Rare", pct = 4.5 },
+	{ name = "Trickster", tier = "Rare", pct = 4.5 },
+	{ name = "Dragonfish", tier = "Rare", pct = 4.5 },
+	{ name = "Eagle", tier = "Rare", pct = 4.5 },
+	{ name = "Dempsey", tier = "Mythic", pct = 1.29 },
+	{ name = "Hitman", tier = "Mythic", pct = 1.29 },
+	{ name = "Hands Low", tier = "Mythic", pct = 1.29 },
+	{ name = "Wolf", tier = "Mythic", pct = 1.29 },
+	{ name = "Bullet", tier = "Mythic", pct = 1.29 },
+	{ name = "Switch Hit", tier = "Mythic", pct = 1.29 },
+	{ name = "Surgeon", tier = "Mythic", pct = 1.29 },
+	{ name = "Slugger", tier = "Legendary", pct = 0.25 },
+	{ name = "Hawk", tier = "Legendary", pct = 0.0833 },
+	{ name = "Ghost", tier = "Legendary", pct = 0.0833 },
+	{ name = "Iron Fist", tier = "Legendary", pct = 0.0833 },
+	{ name = "Shotgun", tier = "Legendary", pct = 0.0833 },
+	{ name = "Freedom", tier = "Legendary", pct = 0.0833 },
+	{ name = "Chronos", tier = "Legendary", pct = 0.0833 },
+	{ name = "White Ash", tier = "Legendary", pct = 0.0833 },
+	{ name = "Supernova", tier = "Legendary", pct = 0.0833 },
+	{ name = "Deimos", tier = "Legendary", pct = 0.0833 },
+	{ name = "Nanomachines", tier = "Shiny", pct = 0.0047 },
+	{ name = "Sovereign", tier = "Shiny", pct = 0.0047 },
+	{ name = "Drill", tier = "Shiny", pct = 0.004 },
+	{ name = "Coyote", tier = "Shiny", pct = 0.0013 },
+	{ name = "Godspeed", tier = "Shiny", pct = 0.0001 },
+}
+local spinByName, spinTierOf = {}, {}
+for _, s in ipairs(SPIN_LIST) do
+	spinByName[s.name:upper()] = s.name
+	spinTierOf[s.name] = s.tier
+end
+cfg.spinTable = { tiers = SPIN_TIERS, list = SPIN_LIST, byName = spinByName, tierOf = spinTierOf }
+
+-- รายการใน dropdown เขียนว่า "ชื่อ | ระดับ (โอกาส)" แล้วดึงชื่อกลับจากข้อความ (worker ก็เทียบแบบนี้)
+local spinOptions = {}
+for _, s in ipairs(SPIN_LIST) do
+	spinOptions[#spinOptions + 1] = s.name .. " | " .. s.tier .. " (" .. tostring(s.pct) .. "%)"
+end
+local function spinNameFor(label)
+	return (tostring(label):match("^(.-) | ") or cfg.spinStyle)
+end
+local function spinLabelFor(name)
+	for _, o in ipairs(spinOptions) do
+		if o:match("^(.-) | ") == name then
+			return o
 		end
 	end
-end
-table.sort(spinStyles, function(a, b)
-	return a.label < b.label
-end)
-if #spinStyles == 0 then
-	spinStyles = { { id = "Basic", label = "BASIC (Uncommon)" } }
-end
-local function spinLabelFor(id)
-	for _, s in ipairs(spinStyles) do
-		if s.id == id then
-			return s.label
-		end
-	end
-	return spinStyles[1].label
-end
-local function spinIdFor(label)
-	for _, s in ipairs(spinStyles) do
-		if s.label == label then
-			return s.id
-		end
-	end
-	return cfg.spinStyle
+	return spinOptions[1]
 end
 
 spinTab:CreateSection({ name = "หมุน style อัตโนมัติ" })
 spinTab:CreateToggle({
 	name = "หมุน style อัตโนมัติ",
-	description = "เปิด = สคริปต์กดหมุนสุ่ม style ในร้านให้เองเรื่อยๆ เฉพาะตอนที่ไม่ได้กำลังชก | ปิด = ไม่หมุนเลย | ต้องเคยเปิดร้าน style อย่างน้อยหนึ่งครั้ง",
+	description = "เปิด = สคริปต์หมุนสุ่ม style ในร้านให้เองเรื่อยๆ เฉพาะตอนที่ไม่ได้กำลังชก | ปิด = ไม่หมุนเลย | ต้องเปิดหน้าร้าน style ค้างไว้ และคลิกช่อง style ที่จะหมุน 1 ครั้งก่อน (สคริปต์ใช้ช่องที่เกมเลือกอยู่)",
 	flag = "SpinOn",
 	value = cfg.spinOn,
 	callback = function(on)
@@ -816,7 +841,7 @@ spinTab:CreateToggle({
 })
 spinTab:CreateDropdown({
 	name = "หยุดเมื่อได้",
-	description = "เลือกแบบเจาะจง = เอา style ที่ชื่อตรงกันเท่านั้น | เลือกระดับ = อะไรก็ได้ที่มีความหายากตรงกับที่เลือก (Shiny/ตัวที่เกมไม่ประกาศในตาราง จะนับเป็น ? และไม่ถือว่าสำเร็จ)",
+	description = "เลือกแบบเจาะจง = เอา style ที่ชื่อตรงกันเท่านั้น | เลือกระดับ = อะไรก็ได้ที่มีความหายากตรงกับที่เลือก",
 	flag = "SpinMode",
 	options = { "style ที่เลือกไว้", "ระดับ (ความหายาก) ที่เลือกไว้" },
 	value = if cfg.spinMode == "rarity" then "ระดับ (ความหายาก) ที่เลือกไว้" else "style ที่เลือกไว้",
@@ -826,64 +851,34 @@ spinTab:CreateDropdown({
 })
 spinTab:CreateDropdown({
 	name = "style ที่อยากได้",
-	description = "ใช้ในโหมด 'style ที่เลือกไว้' เท่านั้น (ชื่อในวงเล็บคือความหายากที่เกมประกาศไว้)",
+	description = "ใช้ในโหมด 'style ที่เลือกไว้' เท่านั้น | เลขในวงเล็บคือโอกาสต่อ 1 ครั้งตามที่ร้านโชว์",
 	flag = "SpinStyle",
-	options = (function()
-		local out = {}
-		for _, s in ipairs(spinStyles) do
-			out[#out + 1] = s.label
-		end
-		return out
-	end)(),
+	options = spinOptions,
 	value = spinLabelFor(cfg.spinStyle),
 	callback = function(name)
-		cfg.spinStyle = spinIdFor(name)
+		cfg.spinStyle = spinNameFor(name)
 	end,
 })
 spinTab:CreateDropdown({
 	name = "ระดับที่อยากได้",
-	description = "ใช้ในโหมด 'ระดับที่กำหนด' เท่านั้น | ยิ่งหายากยิ่งหมุนนาน และเพดานครั้งอาจหมดก่อน",
+	description = "ใช้ในโหมด 'ระดับที่กำหนด' เท่านั้น | Legendary 1% Shiny 0.015% = หมุนนานมาก ตั้งเพดานครั้งไว้ด้วย",
 	flag = "SpinRarity",
-	options = { "Uncommon", "Rare", "Mythic", "Legendary", "Limited" },
+	options = SPIN_TIERS,
 	value = cfg.spinRarity,
 	callback = function(name)
 		cfg.spinRarity = name
 	end,
 })
 spinTab:CreateSlider({
-	name = "ช่องที่จะหมุน",
-	description = "เลขช่อง style ในร้าน (ช่อง 1 = ช่องหลัก) สคริปต์จะหมุนทับของในช่องนี้จนกว่าจะได้",
-	flag = "SpinSlot",
-	range = { 1, 3 },
-	increment = 1,
-	suffix = " ช่อง",
-	value = cfg.spinSlot,
-	callback = function(v)
-		cfg.spinSlot = v
-	end,
-})
-spinTab:CreateSlider({
 	name = "หมุนมากที่สุดกี่ครั้ง",
 	description = "นับตั้งแต่เปิดสวิตช์ ครบแล้วจะหยุดเอง (ปิดแล้วเปิดใหม่เพื่อเริ่มนับใหม่) กันหมุนไม่เลิก",
 	flag = "SpinMax",
-	range = { 1, 200 },
+	range = { 1, 500 },
 	increment = 1,
 	suffix = " ครั้ง",
 	value = cfg.spinMax,
 	callback = function(v)
 		cfg.spinMax = v
-	end,
-})
-spinTab:CreateSlider({
-	name = "จ่ายได้สูงสุดต่อครั้ง",
-	description = "0 = ใช้เฉพาะสปินฟรีถ้าเกมให้มา ถ้าฟรีหมดแล้วจะหยุดไม่ซื้อเพิ่ม ตั้งเกิน 0 = ยอมจ่ายเงินในเกมครั้งละไม่เกินเลขนี้",
-	flag = "SpinCash",
-	range = { 0, 50000 },
-	increment = 500,
-	suffix = " เงิน",
-	value = cfg.spinCash,
-	callback = function(v)
-		cfg.spinCash = v
 	end,
 })
 spinTab:CreateToggle({
@@ -895,7 +890,19 @@ spinTab:CreateToggle({
 		cfg.spinEquip = on
 	end,
 })
-spinTab:CreateText({ name = "spinNote", text = "สคริปต์ไม่กดปุ่มใดๆ ในร้าน มันส่งคำสั่งชุดเดียวกับที่ปุ่มส่ง (TrySpin/TryEquipSlot)" })
+spinTab:CreateToggle({
+	name = "dump โครงสร้างร้าน",
+	description = "เปิดครั้งเดียวตอนร้าน style เปิดอยู่ = สคริปต์พิมพ์ชื่อกรอบในร้านลง console ของ Real (กด F9 ดู) ใช้ตอนหาว่าทำไมอ่านไม่เจอ ปิดเมื่อได้logแล้ว",
+	flag = "SpinDump",
+	value = cfg.spinDump,
+	callback = function(on)
+		cfg.spinDump = on
+	end,
+})
+spinTab:CreateText({
+	name = "spinNote",
+	text = "v1.1: สคริปต์ไม่กดปุ่มใดๆ (การจำลองคลิกใน Real เป็น no-op เงียบๆ) มันส่งคำสั่ง TrySpin ชุดเดียวกับที่ปุ่มส่ง และอ่านผลจากข้อความในร้าน + PlayerData.Style",
+})
 
 -- Status --------------------------------------------------------------------
 local statusTab = window:CreateTab({ name = "Status", icon = 85925158736685 })

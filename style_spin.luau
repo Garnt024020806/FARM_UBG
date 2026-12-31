@@ -21,6 +21,34 @@
 -- script ไม่แตะปุ่ม: firesignal และ Connection:Fire เป็น no-op เงียบ ๆ ใน Real (อ่านจากเอกสาร
 -- API ของตัว executor เอง) การจำลองคลิกจึงดูเหมือนสำเร็จแต่ไม่มีอะไรเกิด
 -- เลยส่งคำสั่ง TrySpin ชุดเดียวกับที่ปุ่มส่ง
+--
+-- v1.3 (รวม v1.2.1) ยิงสปินจริง 1 ครั้งกับ client UBG ที่ inject อยู่ (31 ธ.ค. 2026) แล้วเซิร์ฟรับจริง
+--   ส่ง TrySpin:Fire({RequestId = <guid>, Slot = 1, Style = "Charge"}) -> ~2 วิต่อมา
+--  เซิร์ฟ push UpdateSpinInfo กลับมาเอง Styles[1] เปลี่ยน Charge -> Volk, Spins 1001 -> 1000,
+--   PitySpins 4 -> 5, ไม่มี SpinSelectionRejected, Spinning.Value กลับเป็น false เอง
+--   ระหว่างยิงเจอ 1 บั๊กทำสคริปต์ตายทั้งตัว: BridgeNet2.ReferenceBridge ต้องเรียกแบบ dot
+--   ถ้าเขียน mod:ReferenceBridge(name) จะเด้ง "identifierName takes string, got table"
+--   และ ensureBridge ไม่ครอบ pcall ไว้ = ลูปจบตั้งแต่รอบแรก (v1.2 ที่ push ไปพังตรงนี้)
+--   อีกจุดที่ยืนยัน: TempStyleTokens.ConfirmReplace ที่ปุ่มเรียกก่อนยิง เป็นแค่ popup เตือน
+--   ตอนช่องนั้นเป็น temp token (Ryu/Akuma) ไม่มี side effect ฝั่งเซิร์ฟ ช่องธรรมดาข้ามได้
+--   แล้วยังเจออีกบั๊กตอนรัน script จริงเทียบ: wantKey เคยหยิบค่าจาก byKey ซึ่งเก็บ "แถว"
+--   (table) ไม่ใช่ string ทำให้ gate "ช่องเป็นของที่ตั้งอยู่แล้ว = ไม่ต้องหมุน" เทียบไม่ตรง
+--   ตลอด = เสียสปินทิ้ง 1 ครั้งทุกครั้งที่เปิดสวิตช์แม้มีของอยู่ (อาการที่เจอคือ log เขียน
+--   "ทับ Wolf Style" ทั้งที่ตั้ง Volk เพราะ DisplayName ของคีย์ Volk คือ "Wolf Style" คนละคำกัน)
+--   บั๊กเดียวกันนี้ทำให้โหมด "style ที่เจาะจง" ไม่เคยนับว่า hit ด้วย (เทียบ string == table)
+--
+-- v1.3 เพิ่ม "ข้ามอนิเมชัน" ตามที่ใช้ request (ดักอ่านตอนเขากดปุ่มจริง 35+ ครั้ง)
+--   วัดได้: กดปุ่ม -> push ที่มี field "Spin=true" กลับมาใน 0.08-0.12 วิ จากนั้นเกมค้าง
+--   Spinning=true อีก ~0.55-0.6 วิ purely เพื่อเล่นอนิเมชัน แล้วรอบถัดไปค่อยเริ่ม
+--   รวมเป็น ~0.65-0.75 วิ/สปิน ทั้งที่ของจริงเซิร์ฟตอบเกือบทันที
+--   - push ที่เป็นผลสปินจะมี key "Spin" ติดมาทุกครั้ง (LuckySpins PitySpins Spin Spins StyleSlot Styles)
+--     จึงใช้มันเป็นตัวบอก "รอบนี้ตอบแล้ว" แทนการเดาจาก diff -> เจอผลเร็วขึ้นเยอะ
+--     และรองรับเคสหมุนแล้วได้ตามเดิม (เห็นจริงหลายครั้ง เช่น Sendo ออกซ้ำช่องเดิม)
+--   - รู้ผลแล้วตั้ง Spinning.Value = false ให้ (= ที่ FinishSpinReveal ทำ) ปลดการ์ดด้าของปุ่ม
+--     และไม่ต้องรอรอบ refresh(2) เพิ่มอีก 2 วิ
+--   - จังหวะลูปลดจาก 1 วิ เหลือ 0.3 วิตอนเปิดสวิตช์นี้
+--   ข้อจำกัดที่ต้องบอกตรงๆ: tween ที่วิ่งอยู่แล้วหยุดจากข้างนอกไม่ได้ (u122 เป็น local ใน
+--   Initialize) ดังนั้นภาพอนิเมชันอาจยังวิ่งต่อจนจบ แต่ script ไม่รอแล้ว = หมุนต่อทันที
 
 local pl = game.Players.LocalPlayer
 if not pl then
@@ -28,6 +56,7 @@ if not pl then
 end
 
 local LOOP = 1 -- จังหวะเช็คหลัก ของจริงไม่ต้องถี่ระดับ 0.02 วิ
+local FAST = 0.3 -- จังหวะตอนเปิด "ข้ามอนิเมชัน" (กดเองหน้าจอยังได้ ~0.7 วิ/ครั้ง)
 local SPIN_TIMEOUT = 30 -- รอนานสุดต่อการหมุน 1 ครั้ง เกินนี้ถือว่าเซิร์ฟไม่ตอบกลับมา
 local PUSH_WAIT = 5 -- รอปush แรกหลังขอ state
 local ASK_EVERY = 3 -- ระหว่างรอผล ถ้าเงียบเกินนี้ให้ขอ state ใหม่เอง (บางทีร้านปิดแล้วเกมไม่ push)
@@ -43,12 +72,13 @@ _G.__spin = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.log = rec.log or {}
-rec.ver = "v1.2"
+rec.ver = "v1.3"
 rec.stop = false
 rec.gen = (rec.gen or 0) + 1
 local myGen = rec.gen
 rec.spins = 0
 rec.hits = 0
+rec.skipped = 0
 rec.status = "boot"
 rec.last = "?"
 rec.lastRarity = "?"
@@ -100,12 +130,21 @@ local function merge(t)
 	end
 end
 
+-- push ที่เซิร์ฟตอบผลการหมุนจะมี field "Spin" ติดมาด้วยเสมอ (ดักอ่านจาก client จริง 31 ธ.ค. 2026
+-- ทุก push ของการกดปุ่ม: LuckySpins PitySpins Spin=true Spins StyleSlot Styles)
+-- นับไว้เป็นสัญญาณว่า "รอบนี้ตอบแล้ว" จะได้ไม่ต้องเดาจาก diff อย่างเดียว
+local spinSeq = 0
+
 local function onPush(a1)
 	if type(a1) ~= "table" then
 		return
 	end
+	local data = a1[2]
+	if type(data) == "table" and data.Spin ~= nil then
+		spinSeq += 1
+	end
 	merge(a1[1]) -- {SpinPercent, SpinPrice, LegendaryPity}
-	merge(a1[2]) -- {Styles, StyleSlot, Spins, PitySpins, LockedStyleSlots, ...}
+	merge(data) -- {Styles, StyleSlot, Spins, PitySpins, LockedStyleSlots, ...}
 end
 
 local bridgeReady = false
@@ -126,15 +165,21 @@ local function ensureBridge()
 		rec.status = "require BridgeNet2 ไม่ได้"
 		return false
 	end
-	local a = mod:ReferenceBridge("TrySpin")
-	local b = mod:ReferenceBridge("TryToggleLockSlot")
-	local c = mod:ReferenceBridge("UpdateSpinInfo")
-	local d = mod:ReferenceBridge("RequestStyleShopState")
+	-- อ้างอิงแบบ dot เท่านั้น: BridgeNet2.ReferenceBridge(name) ไม่ใช่ method
+	-- ถ้าเขียน mod:ReferenceBridge(...) จะส่ง table ของ module เป็น identifierName
+	-- แล้วเด้ง "[BridgeNet2] ReferenceIdentifier parameter identifierName takes string, got table"
+	-- (ตรวจกับ client UBG จริง 31 ธ.ค. 2026 และตรงกับที่ farm_ui ใช้กับ RequestInventory)
+	local a = mod.ReferenceBridge("TrySpin")
+	local b = mod.ReferenceBridge("TryToggleLockSlot")
+	local c = mod.ReferenceBridge("UpdateSpinInfo")
+	local d = mod.ReferenceBridge("RequestStyleShopState")
 	if not a or not b or not c or not d then
 		rec.status = "BridgeNet2 ไม่มี TrySpin/UpdateSpinInfo/RequestStyleShopState"
 		return false
 	end
 	-- ฟัง push ครั้งเดียวทั้งรอบ: ทุกครั้งที่เซิร์ฟขยับ state จะเข้าที่นี่
+	-- STATE มีให้เฉพาะตอนรันผ่าน Real live-reload (auto-disconnect ให้ตอน reload)
+	-- ส่วนทาง boot จริง (execute-file) ต้อง connect เองแล้ว disconnect ตอนออก
 	local okc, conn = pcall(function()
 		if type(STATE) == "table" and type(STATE.connect) == "function" then
 			return STATE.connect(c, onPush)
@@ -342,21 +387,30 @@ local function fireSpin(slot, key)
 	return guid, ok, err
 end
 
--- ผลการหมุนไม่มี bridge ตอบเฉพาะ จึงวัดจาก state ชุดเดิมที่ขยับ (Styles/Spins)
--- คืน "rejected" / "ofเปลี่ยน" / "สปินลด" / nil (หมดเวลา)
+-- ผลการหมุนไม่มี bridge ตอบเฉพาะ จึงวัดจาก push ที่มี field "Spin" + state ที่ขยับ (Styles/Spins)
+-- คืน "rejected" / "ของเปลี่ยน" / "ได้ของเดิม" / "สปินลด" / nil (หมดเวลา)
 local function waitResult(guid, slot, beforeKey, beforeSpins)
 	local deadline = os.clock() + SPIN_TIMEOUT
 	local lastAsk = os.clock()
+	local seq0 = spinSeq
+	-- เปิดโหมดข้ามอนิเมชัน = เฝ้าถี่ลง เพราะเซิร์ฟตอบใน ~0.1 วิ (วัดจริง 31 ธ.ค.) ที่ช้าคืออนิเมชัน
+	local poll = if yes("spinSkip", true) then 0.05 else 0.25
 	while alive() and os.clock() < deadline do
-		task.wait(0.25)
+		task.wait(poll)
 		if state.SpinSelectionRejected == guid then
 			return "rejected"
 		end
 		local styles = state.Styles
-		if type(styles) == "table" and styles[slot] ~= nil and styles[slot] ~= beforeKey then
+		local answered = spinSeq > seq0
+		if answered and type(styles) == "table" and styles[slot] ~= nil and styles[slot] ~= beforeKey then
 			return "ของเปลี่ยน"
 		end
 		local now = tonumber(state.Spins)
+		if answered then
+			-- เซิร์ฟตอบรอบนี้แล้วแต่ของในช่องไม่เปลี่ยน = หมุนแล้วได้ซ้ำของเดิม
+			-- (เจอจริงตอนดักอ่าน เช่น Sendo ออกทับช่องเดิมหลายรอบ)
+			return "ได้ของเดิม"
+		end
 		if now ~= nil and beforeSpins ~= nil and now < beforeSpins then
 			return "สปินลด"
 		end
@@ -366,6 +420,24 @@ local function waitResult(guid, slot, beforeKey, beforeSpins)
 		end
 	end
 	return nil
+end
+
+-- กด skip ตามที่เกมทำเองตอนจบอนิเมชัน (Initialize:FinishSpinReveal)
+-- FinishSpinReveal เป็น local จึงเรียกไม่ได้ แต่ผลที่มันทำกับ GUI คือตั้ง Spinning=false
+-- + ล้าง attribute RequestId ตรงนี้อาศัยแค่ Spinning เพราะ attribute ปล่อยให้เป็นของเกม
+-- ประโยชน์คือปลดการ์ดด้า (`SpinScript` เช็ค Spinning.Value ก่อนยิง) แล้วไปรอบต่อได้ทันที
+-- อนิเมชันที่เริ่มไปแล้วเป็น tween ของฝั่ง client เอง หยุดไม่ได้จากข้างนอก = ยังเห็นมันวิ่งต่อ
+local function skipReveal()
+	local shop = shopFrame()
+	if not shop then
+		return false
+	end
+	local flag = shop:FindFirstChild("Spinning", true)
+	if flag and flag.Value == true then
+		flag.Value = false
+		return true
+	end
+	return false
 end
 
 -- ล็อกช่องทันทีที่ได้ของที่ต้องการ เพราะการหมุนครั้งถัดไปจะทับช่องเดิมทิ้ง
@@ -405,6 +477,7 @@ local wasOn = false
 local done = false -- ได้ของ + ล็อกช่องแล้ว = จบรอบ ต้องปิด/เปิดสวิตช์ใหม่ถึงเริ่มอีก
 local retryAt = 0
 local lastDump = 0
+local skipped = 0 -- จำนวนครั้งที่ปลด Spinning ให้ก่อนอนิเมชันจบ
 
 local function later(msg, secs)
 	rec.status = msg
@@ -412,7 +485,7 @@ local function later(msg, secs)
 end
 
 while alive() do
-	task.wait(LOOP)
+	task.wait(if yes("spinSkip", true) then FAST else LOOP)
 
 	if not yes("spinOn", false) then
 		rec.status = "ปิดอยู่"
@@ -423,8 +496,10 @@ while alive() do
 	if not wasOn then
 		wasOn = true
 		done = false
+		skipped = 0
 		rec.spins = 0
 		rec.hits = 0
+		rec.skipped = 0
 	end
 
 	if done then
@@ -488,11 +563,16 @@ while alive() do
 	local wantTier = str("spinRarity", "Legendary")
 	local maxSpins = math.max(1, math.floor(num("spinMax", 200)))
 	local lockOnHit = yes("spinLock", false)
+	local skipOn = yes("spinSkip", true)
 	local wantKey = nil
 
 	if mode == "style" then
 		local raw = str("spinStyle", "")
-		wantKey = catTB.byKey[raw] or toKey(catTB, raw)
+		-- byKey เก็บ "แถว" (มี key/name/tier) ไม่ใช่ string ถ้าเอา byKey[raw] มาใช้ตรงๆ
+		-- gate "ช่องเป็นของตามที่ตั้งแล้ว หยุดหมุน" จะเทียบ string == table แล้วไม่ตรงสักที
+		-- = หมุนทิ้ง 1 ครั้งทั้งที่ช่องมีของอยู่ เมนูส่งคีย์ module มาจึงชนทุกรอบ
+		-- ใช้ toKey ก่อนเพราะคืนค่าเป็นคีย์ string (รองรับทั้งคีย์และข้อความบนหน้าจอ)
+		wantKey = toKey(catTB, raw) or (catTB.byKey[raw] and raw)
 		if not wantKey then
 			note("style ที่เลือกไม่อยู่ในตารางร้าน (" .. raw .. ") เลือกใหม่ในเมนู")
 			retryAt = os.clock() + RETRY_WAIT
@@ -551,12 +631,20 @@ while alive() do
 		rec.spins, slot, rec.last, curTier, tostring(left)))
 
 	local how = waitResult(guid, slot, cur, beforeSpins)
+	if skipOn then
+		-- ได้ผลแล้วปลดล็อกอนิเมชันเลย อย่าเพิ่งปล่อยให้เห็น Spinning=true ค้าง
+		if skipReveal() then
+			skipped += 1
+		end
+	end
 	if how == "rejected" then
 		note("เซิร์ฟปฏิเสธการหมุนช่อง " .. slot .. " (SpinSelectionRejected) — ช่องนี้หมุนไม่ได้")
 		retryAt = os.clock() + RETRY_WAIT
 		continue
 	end
-	refresh(2) -- เอารอบที่เซิร์ฟเขียนครบทุกฟิลด์ก่อนค่อยตัดสิน
+	if not skipOn then
+		refresh(2) -- ปิดโหมด skip ให้รอบที่เซิร์ฟเขียนครบทุกฟิลด์ก่อนค่อยตัดสิน
+	end
 	local styles = state.Styles
 	local got = if type(styles) == "table" then styles[slot] else nil
 	if how == nil then
@@ -576,8 +664,8 @@ while alive() do
 	if hit then
 		rec.hits += 1
 	end
-	note(string.format("ได้ %s (%s) | สัญญาณ: %s | %s",
-		rec.last, gotTier, how, if hit then "ตรงตามที่ตั้ง" else "ไม่ตรงที่ตั้ง"))
+	note(string.format("ได้ %s (%s) | สัญญาณ: %s | %s | skip อนิเมชัน %d ครั้ง",
+		rec.last, gotTier, how, if hit then "ตรงตามที่ตั้ง" else "ไม่ตรงที่ตั้ง", skipped))
 	if hit and lockOnHit then
 		tryLock(slot)
 		done = true

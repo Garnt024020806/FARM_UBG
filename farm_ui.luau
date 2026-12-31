@@ -65,6 +65,7 @@ local DEFAULTS = {
 	spinRarity = "Legendary",
 	spinMax = 200,
 	spinLock = false,
+	spinSkip = true,
 	spinDump = false,
 }
 for key, value in pairs(DEFAULTS) do
@@ -979,6 +980,15 @@ spinTab:CreateToggle({
 	end,
 })
 spinTab:CreateToggle({
+	name = "ข้ามอนิเมชันหมุน",
+	description = "เปิด (ค่าเริ่มต้น) = พอเซิร์ฟตอบผลมา สคริปต์ปลดสถานะ Spinning ของร้านทิ้งแล้วหมุนต่อทันที ไม่ต้องรออนิเมชัน ~0.6 วิจบ (วัดจริง: เซิร์ฟตอบใน 0.1 วิ ที่เหลือคืออนิเมชัน) ภาพ tween อาจยังวิ่งต่อจนจบแต่สคริปต์ไม่รอ | ปิด = เดินจังหวะช้า ๆ แบบเดิม",
+	flag = "SpinSkip",
+	value = cfg.spinSkip,
+	callback = function(on)
+		cfg.spinSkip = on
+	end,
+})
+spinTab:CreateToggle({
 	name = "dump state ของร้าน",
 	description = "เปิด = สคริปต์พิมพ์ค่าที่เซิร์ฟส่งมา (Styles/Spins/Pity/BonusLegendary) และจำนวน style ต่อระดับลง console ของ Real (กด F9 ดู) ทุก 30 วินาที ใช้ตอนอยากรู้ว่าเกมเห็นอะไรบ้าง",
 	flag = "SpinDump",
@@ -989,7 +999,7 @@ spinTab:CreateToggle({
 })
 spinTab:CreateText({
 	name = "spinNote",
-	text = "v1.2: สคริปต์ไม่กดปุ่มใดๆ (การจำลองคลิกใน Real เป็น no-op เงียบๆ) มันยิง TrySpin ด้วย {RequestId, Slot, Style} แบบเดียวกับปุ่ม โดย Style = คีย์ module ที่เซิร์ฟต้องการ และอ่านผลจาก bridge UpdateSpinInfo (RequestStyleShopState) ไม่ใช่ข้อความบนหน้าจอ",
+	text = "v1.3: สคริปต์ไม่กดปุ่มใดๆ (การจำลองคลิกใน Real เป็น no-op เงียบๆ) มันยิง TrySpin ด้วย {RequestId, Slot, Style} แบบเดียวกับปุ่ม โดย Style = คีย์ module ที่เซิร์ฟต้องการ แล้วยิงจริงแล้วเซิร์ฟรับ (วัดจาก client ที่ inject: Charge -> Volk, Spins -1) ผลการหมุนดูจาก push ที่มี field Spin=true ซึ่งมาใน ~0.1 วิ เปิด \"ข้ามอนิเมชัน\" ไว้จะหมุนต่อทันทีไม่ต้องรอ ~0.6 วิของร้าน",
 })
 
 -- Status --------------------------------------------------------------------

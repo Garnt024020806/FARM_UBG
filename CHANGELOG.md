@@ -4,6 +4,47 @@
 `farm_boot.luau` มีเลขแยก (`BOOT_VER`) เพราะมันเป็นคนดึงไฟล์อื่นมา
 
 ## 2026-12-31
+- `style_spin.luau` v1.3 + `farm_ui.luau` — **ยิงสปินจริงจนเซิร์ฟรับแล้ว + แก้บั๊กที่ v1.2 ยังค้างอยู่ + เพิ่ม "ข้ามอนิเมชัน"**
+  - หลักฐานว่า `TrySpin` ทำงาน (client `ios498765320`, 31 ธ.ค. 2026, ขอยิงจริง 1 ครั้ง):
+    ส่ง `TrySpin:Fire({RequestId = <guid>, Slot = 1, Style = "Charge"})` แล้วเซิร์ฟ push
+    `UpdateSpinInfo` กลับมาเองภายใน ~2 วิ `Styles[1]` เปลี่ยน **Charge → Volk**, `Spins` 1001 → 1000,
+    `PitySpins` 4 → 5, ไม่มี `SpinSelectionRejected` และ `Spinning.Value` กลับเป็น false เอง
+    ต่อมารันตัว script เอง 1 รอบก็ได้ผลแบบเดียวกัน (`หมุนครั้งที่ 1` → `ได้ ... | สัญญาณ: ของเปลี่ยน`)
+    = คอนแทรกต์ที่ v1.2 เขียนไว้ใช้ได้ตามที่อ่านจากโค้ด
+  - **บั๊กใหม่ที่ทำให้ v1.2 ตายตั้งแต่รอบแรก: `BridgeNet2.ReferenceBridge` ต้องเรียกแบบ dot**
+    `mod:ReferenceBridge("TrySpin")` ส่ง table ของ module เป็น `identifierName` แล้วเด้ง
+    `[BridgeNet2] ReferenceIdentifier parameter identifierName takes string, got table`
+    ประกอบกับ `ensureBridge()` ไม่ครอบ pcall ไว้ → ลูปจบทันที = อาการ "เปิดสวิตช์แล้วเงียบ" เดิมเป๊ะ
+    แก้เป็น `mod.ReferenceBridge(name)` ทั้ง 4 จุด (ตรงกับที่ `farm_ui` ใช้กับ `RequestInventory`)
+    และตรวจเพิ่มว่า bridge object เป็น `ClientBridge` มี `Connect` / `Fire` ผ่าน metatable จริง
+  - **บั๊กที่ทำให้เสียสปินทิ้ง: `wantKey` เคยหยิบค่าจาก `byKey` ซึ่งเก็บ "แถว" (table) ไม่ใช่ string**
+    ผลคือ gate "ช่องนี้เป็นของที่ตั้งอยู่แล้ว = ไม่ต้องหมุน" เทียบ `string == table` ตลอด → ไม่ตรงสักที
+    เปิดสวิตช์หนึ่งครั้งเสียสปินทิ้ง 1 ครั้งแม้มีของอยู่ และโหมด "style ที่เจาะจง" จะ**ไม่เคยนับว่า hit**
+    (หมุนครบเพดานทั้งที่ได้ของแล้ว) เปลี่ยนเป็น `toKey(catTB, raw)` ซึ่งคืนคีย์ string
+    รองรับทั้งคีย์ module และข้อความบนการ์ด
+  - บทเรียนจากบั๊กนี้: ชื่อที่ร้านโชว์กับคีย์ไม่ใช่คำเดียวกันเสมอ เช่นคีย์ `Volk` มี
+    `DisplayName = "Wolf Style"` (ไม่มีคีย์ `Wolf` ใน module) ทำให้ตอนอ่าน log คิดว่าช่องเปลี่ยนของ
+    ตรวจด้วย `require(ReplicatedStorage.Modules.Styles).Volk.DisplayName`
+  - **เพิ่มโหมด "ข้ามอนิเมชัน" (`spinSkip`, เปิดเป็นค่าเริ่มต้น) ตามที่ผู้ใช้ขอ** ดักอ่านตอนเขากดปุ่ม
+    จริง 50+ ครั้งแล้ววัดได้ว่า เซิร์ฟตอบ push ภายใน **0.08–0.12 วิ** แต่เกมค้าง `Spinning=true`
+    ต่ออีก **~0.55–0.6 วิ** เพื่อเล่นอนิเมชัน → รอบละ ~0.65–0.75 วิ ทั้งที่ของจริงไม่ต้องรอ
+    - push ที่เป็นผลสปินมี field **`Spin=true`** ติดมาทุกครั้ง (`LuckySpins PitySpins Spin Spins StyleSlot Styles`)
+      จึงใช้ตัวนับ `spinSeq` เป็นสัญญาณ "รอบนี้ตอบแล้ว" แทนการเดาจาก diff และเปลี่ยนจังหวะ poll เป็น 0.05 วิ
+      สิ่งนี้ยังครอบคลุมเคสที่หมุนแล้ว**ได้ตามเดิม** (เห็นจริงหลายรอบ เช่น `Sendo` ออกซ้ำช่องเดิม
+      ซึ่งถ้าวัดจาก `Styles[slot]` อย่างเดียวจะเข้าใจผิดว่ารออนิเมชัน)
+    - รู้ผลแล้วตั้ง `Spinning.Value = false` เอง (= สิ่งที่ `Initialize:FinishSpinReveal` ทำ
+      grep ทั้งเกมมีจุดเดียวที่เคลียร์ flag นี้) เพื่อปลดการ์ดด้าของปุ่ม แล้วข้าม `refresh(2)`
+      และลดจังหวะลูปจาก 1 วิ เหลือ 0.3 วิ
+    - ข้อจำกัดที่บอกตรงๆ: `u122` (reveal session) เป็น local ใน `Initialize` และ tween หยุดจาก
+      ข้างนอกไม่ได้ ภาพอนิเมชันจึงอาจยังวิ่งต่อจนจบ — แต่ script ไม่รอแล้ว
+    - ในร้านไม่มีปุ่ม skip อยู่จริง (`FastSpinsScript` ที่เห็นคือ dev product ซื้อสปิน ไม่ใช่ข้ามอนิเมชัน)
+  - ยัง UNVERIFIED: ประสิทธิภาพจริงตอนหมุนรัวๆ บนจอที่เล่นอยู่ (ยังไม่ได้วัดว่า BridgeNet2
+    rate-limit ไหม ถ้าเริ่มมี `SpinSelectionRejected` บ่อยต้องเพิ่มระยะห่าง), `TryToggleLockSlot`
+    ยังไม่เคยยิงจริง, และยังไม่รู้ว่าเซิร์ฟรับ `TrySpin` ตอนร้านปิดหรือเปล่า
+  - ของที่ทดสอบแล้วไม่ได้แก้งาน: `LimitedStyles.CanSpin(k) and not v.Unobtainable` (กติกาที่
+    `Initialize` ใช้สร้างแผง) ให้ 34 รายการ vs ตารางของ v1.2 ที่ 33 — ต่างกันเพราะเกมใส่ of
+    `Shiny` ที่ `Hidden` ไว้ใต้ระดับ `HiddenRarity` ของมัน (`BaldShiny` → Uncommon) เพื่อวาดการ์ด
+    ไม่ใช่กติกา odds ที่ผู้ใช้เห็นบนหน้าจอ จึงคงกติกาเดิมไว้ (`Akuma`/`Ryu` ถูกตัดเหมือนกันทั้งสองฝ่าย)
 - `style_spin.luau` v1.2 + `farm_ui.luau` — **อ่านหน้าร้าน style จริงจาก client ที่ inject อยู่ (`ios498765320`) แล้วเจอสาเหตุที่ยิงแล้วเงียบ**
   - **สาเหตุจริง: ฟิลด์ `Style` ใน `TrySpin` ต้องเป็น "คีย์ module" ไม่ใช่ข้อความบนหน้าจอ** —
     `StyleShop.Initialize:1056-1065` เขียน attribute `DisplayedStyle = sourceTable[StyleSlot]`

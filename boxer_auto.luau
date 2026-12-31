@@ -13,6 +13,33 @@
 -- their own clock instead of taking turns.
 -- rec.counters only counts punches thrown while that window was open, not hits the game confirmed as
 -- counters, and it shows on the Status tab only (it is not written to the MATCH line in the stats file).
+--
+-- v1.46 makes the stats file usable for comparison and stops the script pairing our own accounts:
+--   1) Every MATCH line now starts with "v<build> cfg=<switches>" taken once at the moment the match
+--      starts. Before this the file recorded only the result, so 30 matches could not answer "did
+--      v1.44/v1.45 actually help" - the reason strategy tuning was unverifiable.
+--   2) Pad selection ignored SELF_NAMES: in "fight real people" mode findFreePad walked to a ring
+--      because our own account stood on the opposite pad, then waitMatch's someoneWaiting saw the same
+--      own name and abandoned that ring - so the account re-picked every 5s, and when it did settle it
+--      boxed a sibling and burned a crate instead of farming a stranger. Both checks now skip own
+--      names, and the fallback pass prefers rings with no own account (second pass still allows them,
+--      otherwise an empty server would produce no fight at all).
+--   3) KAT_498765320 and lion007991 added to SELF_LIST - they run in the same servers today
+--      (dog+BURNING on one job, DARK_TOILET+KAT on another) and were treated as strangers.
+--   4) Per-tick cleanup: the v1.43 Adrenaline lookup ran on every punch tick even with the default
+--      switches off; it now happens only when pdFree is already true. Same behaviour, less work.
+--
+-- v1.47 อ่านหลอดของคู่ชกเพิ่ม 3 อย่าง (ปิดเป็นค่าเริ่มต้นทั้งหมด = พฤติกรรมเหมือน v1.46 ทุกจุด):
+--   1) หลอดการ์ดอีกฝ่าย (BlockEnergy/MaxBlockEnergy) = เหลือ <= 30% เร่งชก/สอยหนัก
+--   2) หลอด PD สองฝ่าย (PerfectDodgeMeter) = อีกฝ่ายต่ำกว่า 30 รัวใส่, เราต่ำกว่า 30 ไม่เสีย dash
+--   3) หลอดพลังอีกฝ่าย (Stamina/MaxStamina) = ต่ำกว่า 25 เขา dash หนีไม่ได้ เร่งหมัดหนัก
+--   ผลลงบรรทัด MATCH เป็น og / opd / ost รูปแบบ ต่ำสุด%/ยิงในหน้าต่าง/ลง
+--
+-- v1.48 เพิ่ม 3 สวิตช์เลิกซ้ำท่าเดิม (ปิดเป็นค่าเริ่มต้นทั้งหมด = พฤติกรรมเหมือน v1.47 ทุกจุด):
+--   1) mixOn = สลับชนิดหมัดตามหน้าต่าง 8 ลูก ลด m2/feint ที่อีกฝ่ายเดาออกง่าย
+--   2) pdM1On = หลบเนียนแล้วสอยด้วย m1 (เร็วกว่า แลกแล้วเจ็บน้อยกว่า) แทนหมัดหนักฟรี
+--   3) dashPunishOn = สอย m1 ตอนอีกฝ่าย dash จบ หน้าต่างมาจาก DashClearTime ที่เกมเขียนไว้ล่วงหน้า + เวลาเซิร์ฟเวอร์
+--   ผลลงบรรทัด MATCH เป็น m1 / m2 / fn / pm / dp รูปแบบ ยิง/ลง (dp = เห็น/ยิง/ลง)
 
 local pl = game.Players.LocalPlayer
 
@@ -166,6 +193,23 @@ local PD_JUDGE = 0.4 -- เลยเวลาที่เกม predicted ว่
 local ADR_MIN = 0.5 -- หลอด adrenaline ต่ำกว่านี้ = ยิงหมัดเบารอชาร์จแทนหมัดหนักฟรี (สวิตช์ adrGateOn)
 -- เขาถอย/แดชถอยระหว่างที่เราเหวี่ยง = หมัดจะไม่ถึงทั้งที่ตอนกดระยะพอ
 local FLY_TIME = 0.15 -- เวลาหมัดเดินทาง (วินาที) ใช้บวกระยะตอนที่เขาถอยออก
+-- v1.47 เกณฑ์จากตัวเลขที่วัดสดตอนชกจริง: หมัดเบาที่อีกฝ่ายบล็อกได้ลดหลอดการ์ด ~4 ต่อลูก
+-- หมัดหนักลด ~12-16 ต่อลูก (หลอดเต็มเห็นค่า 43) และหลอดลดเฉพาะตอน Blocking=true เท่านั้น
+-- หมัดที่ลงตอนเขาไม่ยกการ์ดไม่ลดหลอด = เกณฑ์นี้ใช้ตัดสิน "อีกไม่กี่หมัดการ์ดพัง" ไม่ใช่ "หมัดเดียวพัง"
+local GUARD_LOW = 0.30 -- หลอดการ์ดอีกฝ่ายเหลือ <= 30% = ราว 3 หมัดเบาจะพัง (สวิตช์ guardMeterOn)
+local GUARD_MIN_FRAC = 0.42 -- เกณฑ์ยกการ์ดของเรา = ความหมายเดิมของ GUARD_EN บนหลอดเต็ม 43 (18/43)
+local PD_MIN = 30 -- PerfectDodgeMeter ต้อง >= 30 ถึงหลบเนียนได้ (เกมเขียนไว้ที่ Tendonitis.MinPDMeter)
+-- v1.48 ค่าสำหรับ anti-spam กับหน้าต่างลงโทษ dash (ใช้เฉพาะตอนเปิดสวิตช์)
+-- ตัวเลข dash วัดสด 2026-12-31 จาก client อื่นตอนคนอื่นชกจริง 40+ ครั้ง
+local MIX_WINDOW = 8        -- นับชนิดหมัดย้อนหลังแค่ 8 ลูก
+local MIX_MAX_HEAVY = 2     -- m2 + feint รวมกันไม่เกิน 2 จาก 8
+local MIX_MAX_FEINT = 1     -- feint ไม่เกิน 1 จาก 8
+local MIX_HEAVY_CD = 1.2    -- เว้นระหว่างหมัดหนักติดต่อกัน (วินาที)
+local MIX_FEINT_CD = 2.5    -- เว้นระหว่าง feint ติดต่อกัน เพิ่มจาก FEINT_CD ตอน mixOn
+local MIX_HEAVY_CHANCE = 0.12 -- โอกาสสุ่มหนักตอน mixOn (ของเดิม M2_CHANCE = 0.25)
+local DASH_SEEN_ARM = 0.6   -- ถือว่าเขายัง dash อยู่แค่ภายใน 0.6 วิที่เห็น Dashing=true (กัน DashClearTime ค้างเก่า)
+local DASH_FIRE_LEAD = 0.16 -- ยิงก่อน DashClearTime เท่านี้ หมัด (FLY_TIME 0.15) จะไปถึงตอนเขาจบ dash พอดี
+local DASH_FIRE_TAIL = 0.30 -- ยังสวนได้ถึงเท่านั้นหลัง DashClearTime
 local REWARD_WAIT = 10 -- รอดูกล่องหลังจบแมทแค่นี้ (กล่องจริงมักมาช้ากว่านี้ collectReward นับต่อให้)
 local SOLO_WAIT = 180 -- โหมดชกกับคนอื่น: รอให้มีคนขึ้นเวทีเดียวกันนานแค่นี้
 -- เซิร์ฟที่ไม่มีคนชกเลย = นั่งรอครบ 180 วิแล้วไม่ได้อะไร ตั้งไว้ว่าพลาดติดต่อกันเท่านี้ครั้งให้ข้ามไปเซิร์ฟใหม่
@@ -177,6 +221,10 @@ local HOP_AFTER = 2
 -- และเพื่อไม่ให้ต้องพิมพ์ชื่อซ้ำสองที่แล้วลืมแก้ที่หนึ่ง
 local SELF_LIST = {
 	"dog498765320", "GARNT_IOS498765320", "BURNING_498765320", "FROZEN_498765320", "DARK_TOILET498765320",
+	-- v1.46 เพิ่ม 2 บัญชีที่เปิดพร้อมกันจริงวันนี้ (เห็นจาก list clients: job เดียวกัน 2 คู่)
+	-- ของเดิมไม่อยู่ในรายการ = ตกไป Pad2 ตามค่าเริ่มต้น และสคริปต์ไม่รู้ว่าเป็นบัญชีเราเอง
+	-- จึงเดินไปชวนกันชกเองในโหมด "ชกกับคนอื่นในเซิฟ" (เสียกล่องฟรี)
+	"KAT_498765320", "lion007991",
 }
 local SELF_NAMES = {}
 for _, nm in ipairs(SELF_LIST) do
@@ -223,7 +271,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.45"
+rec.ver = "v1.48"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -617,6 +665,44 @@ local function getOpponent(cd)
 	return c.ochar, c.ohrp, c.ocd
 end
 
+-- v1.47 cache Value ของ CharacterData ต่อโฟลเดอร์ (weak key) กัน FindFirstChild ทุก tick
+-- คืน field เป็น nil ได้ถ้าเกมไม่มีค่านั้น; สร้างใหม่เมื่อโฟลเดอร์เปลี่ยนหรือค่าที่จำไว้หลุดจาก tree
+-- v1.47 fix (D2): เก็บตารางว่างด้วยพร้อม TTL 1 วิ ของเดิมถ้าโฟลเดอร์ยังไม่มี field เลย
+-- จะไม่ถูก cache = 6 FindFirstChild + สร้าง table ใหม่ทุกรอบ (0.02 วิ) ตลอดช่วงนั้น
+-- ตัด blk ออกเพราะไม่มีใครอ่านค่านี้จาก cache (Blocking ยังอ่านตรงที่อื่น) = เสีย 1 หา+1 เช็คParent
+local cdValsCache = setmetatable({}, { __mode = "k" })
+local cdValsAt = setmetatable({}, { __mode = "k" })
+local function cdVals(cd)
+	if not cd then
+		return nil
+	end
+	local v = cdValsCache[cd]
+	local at = cdValsAt[cd]
+	if v and (not at or os.clock() - at < 1) then
+		local dead = false
+		for _, x in pairs(v) do
+			if x.Parent == nil then
+				dead = true
+				break
+			end
+		end
+		if not dead then
+			return v
+		end
+	end
+	local nv = {
+		sta = cd:FindFirstChild("Stamina"),
+		msta = cd:FindFirstChild("MaxStamina"),
+		be = cd:FindFirstChild("BlockEnergy"),
+		mbe = cd:FindFirstChild("MaxBlockEnergy"),
+		pd = cd:FindFirstChild("PerfectDodgeMeter"),
+		dash = cd:FindFirstChild("Dashing"),
+	}
+	cdValsCache[cd] = nv
+	cdValsAt[cd] = os.clock()
+	return nv
+end
+
 local function findRing(wantId)
 	local id = wantId or RING_ID
 	for _, r in workspace.Rings:GetChildren() do
@@ -682,6 +768,18 @@ local function oppStatsOf(crs)
 	return nil
 end
 
+-- เวทีนี้มีบัญชีเราเองยืนอยู่ไหม (โหมด solo ต้องเลี่ยง ไม่งั้นได้ชกกับตัวเอง)
+-- ใช้ padUser ซึ่ง cache 1.5 วิต่อเบาะ = 2 อ่าน/เวที ไม่เพิ่มงานต่อ tick ตอนชก
+local function ringHasSelf(ring)
+	for _, name in ipairs({ "Pad1", "Pad2" }) do
+		local who = padUser(ring:FindFirstChild(name))
+		if who and SELF_NAMES[who] then
+			return true
+		end
+	end
+	return false
+end
+
 -- มีเวทีอื่นที่คนยืนรออยู่ (เบาะหนึ่งว่าง อีกเบาะมีชื่อคนอื่น) = ควรย้ายไปหาเขาแทนที่จะยืนรอฟรี
 -- ข้ามเวทีที่ตัวเองยืนอยู่ ไม่งั้นจะออกมาเลือกซ้ำที่เดิมทุก 5 วิตอนกำลังรอเกมจับคู่
 local function someoneWaiting(exceptRing)
@@ -691,7 +789,10 @@ local function someoneWaiting(exceptRing)
 			if a and b then
 				for _, pair in ipairs({ { a, b }, { b, a } }) do
 					local who = padUser(pair[2])
-					if padFree(pair[1]) and who and who ~= pl.Name then
+					-- v1.46 ข้ามบัญชีเราเองด้วย: ของเดิมเห็นชื่อบัญชีเรา = "มีคนรอ" แล้วทิ้งเวทีที่เราเพิ่งเดินไปถึง
+					-- แต่ findFreePad โหมด solo ก็เลือกเวทีนั้นมาเพราะเห็นชื่อนั้นเหมือนกัน = วนเลือก/ทิ้งซ้ำทุก 5 วิ
+					-- (ตรวจทุก 5 วิใน waitMatch เฉพาะโหมด solo เท่านั้น บัญชีเราจึงไม่ควรถัดสินอะไรเลย)
+					if padFree(pair[1]) and who and who ~= pl.Name and not SELF_NAMES[who] then
 						return true
 					end
 				end
@@ -757,18 +858,26 @@ local function findFreePad(wantId, solo, nearest)
 				local other = ring:FindFirstChild(if name == "Pad1" then "Pad2" else "Pad1")
 				local who = padUser(other)
 				local base = pad and pad:FindFirstChild("Base")
-				if base and padFree(pad) and who and who ~= pl.Name then
+				if base and padFree(pad) and who and who ~= pl.Name and not SELF_NAMES[who] then
 					return ring, pad, base
 				end
 			end
 		end
 	end
-	for _, ring in ipairs(order) do
-		for _, name in ipairs({ PAD_NAME, if PAD_NAME == "Pad1" then "Pad2" else "Pad1" }) do
-			local pad = ring:FindFirstChild(name)
-			local base = pad and pad:FindFirstChild("Base")
-			if base and padFree(pad) then
-				return ring, pad, base
+	-- เบาะว่างที่ไหนก็ได้: โหมด solo ให้ข้ามเวทีที่มีบัญชีเราเองยืนอยู่ก่อน
+	-- เพราะเกมจับคู่คนที่อยู่ในเวทีเดียวกัน = เราได้ชกกับตัวเอง เสียกล่องฟรี 1 แมท
+	-- ผ่านที่ 2 ยังยอมใช้เวทีเหล่านั้น (เซิร์ฟว่างทั้งเซิร์ฟ) ไม่งั้นจะกลายเป็นไม่ได้ชกเลย
+	local passes = if solo then 2 else 1
+	for pass = 1, passes do
+		for _, ring in ipairs(order) do
+			if not (pass == 1 and solo and ringHasSelf(ring)) then
+				for _, name in ipairs({ PAD_NAME, if PAD_NAME == "Pad1" then "Pad2" else "Pad1" }) do
+					local pad = ring:FindFirstChild(name)
+					local base = pad and pad:FindFirstChild("Base")
+					if base and padFree(pad) then
+						return ring, pad, base
+					end
+				end
 			end
 		end
 	end
@@ -923,7 +1032,38 @@ local function settings()
 		-- v1.43 2 ตัวเลือกใหม่จาก tip research: ปิดเป็นค่าเริ่มต้นทั้งคู่
 		ultBreakOn = farm.ultBreakOn == true,
 		adrGateOn = farm.adrGateOn == true,
+		-- v1.47 3 ตัวเลือกอ่านหลอดคู่ชก: ปิดเป็นค่าเริ่มต้นทั้งหมด
+		guardMeterOn = farm.guardMeterOn == true,
+		pdMeterOn = farm.pdMeterOn == true,
+		stamMeterOn = farm.stamMeterOn == true,
+		-- v1.48 3 ตัวเลือกเลิกซ้ำท่าเดิม/สอย m1: ปิดเป็นค่าเริ่มต้นทั้งหมด
+		mixOn = farm.mixOn == true,
+		pdM1On = farm.pdM1On == true,
+		dashPunishOn = farm.dashPunishOn == true,
 	}
+end
+
+-- v1.46: บรรทัด MATCH ต้องบอกได้ว่าแมทนั้นใช้ build ไหน + กติกาชุดไหน
+-- ของเดิมมีแต่ผล (score/T/L/P) = เอา 30 แมทมาเทียบไม่ได้ว่าเวอร์ชันไหนดีกว่าเวอร์ชันไหน
+-- และเป็นเหตุผลที่ v1.44/v1.45 เปลี่ยนกลยุทธ์จากข้อมูลแล้วพิสูจน์ไม่ได้ว่าข้อมูลนั้นเปลี่ยนเพราะอะไร
+-- ใช้ k1/k0 สั้น ๆ เพราะคอลัมน์เยอะขึ้นทุกเวอร์ชัน (ตอนนี้ 34) และคนอ่านคือ grep ไม่ใช่ตา
+local function cfgText(s)
+	local function bit(k, on)
+		return k .. (on and 1 or 0)
+	end
+	return table.concat({
+		"kd" .. tostring(s.loserKd), "ez" .. tostring(s.ease), "rate" .. tostring(s.rate),
+		"rng" .. tostring(s.range), "gap" .. tostring(s.gap), "win" .. tostring(s.winner),
+		bit("fst", s.fast), bit("hum", s.human), bit("lck", s.lock), bit("m1", s.m1),
+		bit("grd", s.guard), bit("dsh", s.dash), bit("ctr", s.counter), bit("fnt", s.feint),
+		bit("ult", s.ult), "uhp" .. tostring(s.ultHp),
+		bit("lhv", s.loserHeavy), bit("rtt", s.retreat),
+		bit("pdH", s.pdHeavyOn), bit("nt", s.noTurtleOn), bit("gb", s.guardBreakOn),
+		"gl" .. tostring(s.guardLights), bit("ub", s.ultBreakOn), bit("adr", s.adrGateOn),
+		bit("gm", s.guardMeterOn), bit("pm", s.pdMeterOn), bit("sm", s.stamMeterOn),
+		bit("mx", s.mixOn), bit("p1", s.pdM1On), bit("dp", s.dashPunishOn),
+		bit("solo", s.solo), bit("near", s.ringNearest), bit("hop", s.hop), "ring" .. tostring(s.ring),
+	}, "/")
 end
 
 -- กล่องรางวัลหลังจบแมท: วัดจริงแล้วว่าเกมไม่เคยตั้ง Common.Crate.Visible = true เลย
@@ -1142,6 +1282,8 @@ local function runMatch(s)
 	local oppKD0 = (oppStats0 and oppStats0.Knockdowns.Value) or 0
 	note(string.format("match on, kd base me=%d opp=%d", myKD0, oppKD0))
 	local matchAt = os.clock()
+	-- กติกาของแมทนี้ snapshots ไว้ตอนเริ่ม (ค่าในเมนูเปลี่ยนกลางแมทก็ไม่ปนกัน) แล้วเขียนลงบรรทัด MATCH
+	local cfgTag = cfgText(s)
 	rec.runSec, rec.elapsed = 0, mmss(0)
 
 	-- เก็บว่าจบแมทจริงไว้ในตัวแปรของรอบนี้ เพราะ rec.status ลากค่าค้างมาจากแมทก่อนได้
@@ -1173,6 +1315,35 @@ local function runMatch(s)
 	local pdBlock, pdLogged = {}, false
 	-- สถานะรอตัดสินว่า dash ลูกเมื่อกี้หลบพ้นไหม (จำค่าตอนยิงไว้เทียบกับตอนหมัดเขาคลี่คลาย)
 	local pdPend
+	-- v1.47 ตัวนับ 3 หลอดต่อแมท (ไม่เก็บลง rec): ต่ำสุด% / ยิงตอนหลอดอีกฝ่ายต่ำ / หมัดนั้นลง
+	local ogMin, ogF, ogL = -1, 0, 0
+	local opdMin, opdF, opdL = -1, 0, 0
+	local ostMin, ostF, ostL = -1, 0, 0
+	local lastShotG, lastShotP, lastShotS = false, false, false
+	-- v1.48 ตัวนับแยกชนิดหมัด + หน้าต่างลงโทษ dash (ตัวเลขพวกนี้อยู่ใน MATCH เท่านั้น ไม่เขียนลง rec)
+	local m1T, m2T, fnT, m1L, m2L, fnL = 0, 0, 0, 0, 0, 0
+	local pmT, pmL = 0, 0
+	local dpSeen, dpF, dpL = 0, 0, 0
+	local lastShotKind, lastShotPM, lastShotDP = nil, false, false
+	local mixRing, mixHead, mixHeavyN, mixFeintN = {}, 0, 0, 0
+	local lastHeavyAt = -99
+	local function mixPush(kind)
+		mixHead = mixHead % MIX_WINDOW + 1
+		local old = mixRing[mixHead]
+		if old == "m2" then
+			mixHeavyN = mixHeavyN - 1
+		elseif old == "fn" then
+			mixHeavyN = mixHeavyN - 1
+			mixFeintN = mixFeintN - 1
+		end
+		mixRing[mixHead] = kind
+		if kind == "m2" then
+			mixHeavyN = mixHeavyN + 1
+		elseif kind == "fn" then
+			mixHeavyN = mixHeavyN + 1
+			mixFeintN = mixFeintN + 1
+		end
+	end
 	local ok, err = pcall(function()
 		-- v1.40 ตัวแปรสำหรับลดงานต่อ tick (ลูปล่างวนทุก LOOP_WAIT = 0.02 วิ = 50 รอบ/วินาที)
 		-- now ถูกดันออกมาอยู่นอก loop เพราะ srvNow memo กับค่านี้ (ใน loop เป็น assignment ไม่ใช่ local ใหม่)
@@ -1194,6 +1365,7 @@ local function runMatch(s)
 		local lastUlt = 0
 		local ultRetryAt = 0
 		local lastFeint = 0
+		local oppDashPrev, oppDashArmed = false, -99
 		local releaseAt = 0
 		local dodgeVec
 		local dodgeUntil = 0
@@ -1384,6 +1556,37 @@ local function runMatch(s)
 						if s.guardBreakOn and wasGuarding and (not lastShotHeavy) then
 							guardLightsN = guardLightsN + 1
 						end
+						-- v1.47 นับหมัดที่ยิงตอนหลอดอีกฝ่ายต่ำว่าลงจริงไหม (ประมาณเหมือน guardLightsN เพราะหมัดบิน ~0.15 วิ)
+						if lastShotG then
+							ogL = ogL + 1
+						end
+						if lastShotP then
+							opdL = opdL + 1
+						end
+						if lastShotS then
+							ostL = ostL + 1
+						end
+						-- v1.47 fix: ล้าง flagหลังกดนับแล้ว ไม่งั้นลูกที่ยิงก่อนหน้า (flag ยังค้าง true)
+						-- นับซ้ำได้ทุกรอบที่ Landed ขยับ = ogL > ogF เทียบ A/B แล้วตัวเลขหลอก
+						-- v1.48 เกมบอกแค่ยอดหมัดลงสะสม ไม่บอกชนิด ลูกที่ลงจึงนับให้ชนิดของหมัดที่เพิ่งยิงล่าสุด
+						local gained = math.min(1, lnd - lastLanded)
+						if lastShotKind then
+							if lastShotKind == "m1" then
+								m1L = m1L + gained
+							elseif lastShotKind == "m2" then
+								m2L = m2L + gained
+							else
+								fnL = fnL + gained
+							end
+						end
+						if lastShotPM then
+							pmL = pmL + gained
+						end
+						if lastShotDP then
+							dpL = dpL + gained
+						end
+						lastShotG, lastShotP, lastShotS = false, false, false
+						lastShotKind, lastShotPM, lastShotDP = nil, false, false
 					end
 					lastLanded = lnd
 					-- v1.35: ตัวนับ T/L/P ต้องสดตอนจบแมท ของเดิมอัปเดตแค่ทุก 8 วินาที หางแมทจึงหายไป
@@ -1468,6 +1671,66 @@ local function runMatch(s)
 					-- v1.43 tip: เกมเขียน BlockBroken=true ไว้บนตัวคนที่การ์ดเพิ่งพัง (เห็นจาก client อื่นได้จริง
 					-- TutorialHandler ของเกมรอ GetAttributeChangedSignal ของคู่ต่อสู้) ใช้เป็นจังหวะกด ult ที่คลิปแนะนำ
 					local oppBlockBroken = (ochar and ochar:GetAttribute("BlockBroken")) == true
+					local oppGuarding = (ocd and ocd.Blocking.Value) == true
+					-- v1.47 อ่านหลอดการ์ด/PD/พลัง เฉพาะเมื่อเปิดสวิตช์ (ปิดทั้ง 3 = ไม่แตะหลอดเลย)
+					local guardLow, oppNoPd, myNoPd, oppNoDash = nil, nil, nil, nil
+					local dpPunish = false
+					if s.guardMeterOn or s.pdMeterOn or s.stamMeterOn or s.dashPunishOn then
+						local ov = ocd and cdVals(ocd)
+						if s.guardMeterOn and ov and ov.be and ov.mbe and ov.mbe.Value > 0 then
+							local pct = math.min(100, 100 * ov.be.Value / ov.mbe.Value)
+							guardLow = pct <= GUARD_LOW * 100
+							local p = math.floor(pct + 0.5)
+							if ogMin < 0 or p < ogMin then
+								ogMin = p
+							end
+						end
+						if s.pdMeterOn then
+							if ov and ov.pd then
+								oppNoPd = ov.pd.Value < PD_MIN
+								local pv = math.floor(ov.pd.Value + 0.5)
+								if opdMin < 0 or pv < opdMin then
+									opdMin = pv
+								end
+							end
+							local mv = cdVals(cd)
+							if mv and mv.pd then
+								myNoPd = mv.pd.Value < PD_MIN
+							end
+						end
+						-- v1.47 fix (D5): เกมวัดพลังสำหรับ dash เป็นค่าสัมบูรณ์ (วัดสด = ขอ >= 25 จากหลอด 100)
+						-- ยังไม่พิสูจน์ว่าเกมคิดเป็น % ไหมตอน MaxStamina != 100 จึงใช้ค่าสัมบูรณ์ตัดสิน
+						-- ostMin ยังแสดงเป็น % ของหลอดเต็มไว้เปรียบเทียบอย่างเดียว
+						if s.stamMeterOn and ov and ov.sta then
+							oppNoDash = ov.sta.Value < DASH_STAM
+							local sv = ov.sta.Value
+							if ov.msta and ov.msta.Value > 0 then
+								sv = math.min(100, 100 * ov.sta.Value / ov.msta.Value)
+							end
+							sv = math.floor(sv + 0.5)
+							if ostMin < 0 or sv < ostMin then
+								ostMin = sv
+							end
+						end
+						-- v1.48 หน้าต่างลงโทษ dash ของอีกฝ่าย: เกมเขียน DashClearTime ล่วงหน้า (วัดสด = +0.07..+0.32 วิ
+						-- ก่อน dash จบ) และค่านั้นค้างอยู่หลัง dash จบแล้ว จึงต้อง arm ด้วย Dashing ที่เห็นสดเท่านั้น
+						-- เวลาเทียบกับ DashClearTime ต้องเป็น GetServerTimeNow เท่านั้น (tick()/os.clock() คนละนาฬิกา)
+						if s.dashPunishOn and ov and ov.dash then
+							local dashing = ov.dash.Value == true
+							if dashing then
+								if not oppDashPrev then
+									dpSeen = dpSeen + 1
+								end
+								oppDashArmed = now
+							end
+							oppDashPrev = dashing
+							local dct = ochar and ochar:GetAttribute("DashClearTime")
+							if type(dct) == "number" and now - oppDashArmed <= DASH_SEEN_ARM then
+								local sn = workspace:GetServerTimeNow()
+								dpPunish = sn >= dct - DASH_FIRE_LEAD and sn <= dct + DASH_FIRE_TAIL
+							end
+						end
+					end
 					-- ตอนอีกฝ่ายหมดพลังเขาชกไม่ได้ ไม่ต้องรอหลบ (tired รวมไว้ที่นี่ = ได้สวนทันที)
 					local threat = threatLive and (not threatMiss) and now >= reactAt and (not tired)
 						and (not oppStunned)
@@ -1517,7 +1780,7 @@ local function runMatch(s)
 					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้
 					-- หน้าต่าง perfect dodge มีอายุ 0.13 วิ จึงลด cooldown จากโหมดคน (2.5) เหลือค่าปกติเฉพาะรอบนั้น
 					local wantDash = s.dash and (not passive) and (not ultIn) and dodgeRoll
-						and dist <= DASH_RANGE and (inWindow or threat)
+						and dist <= DASH_RANGE and ((inWindow and not myNoPd) or threat)
 						and (not occ.Dashing.Value) and (not occ.Punching.Value) and (not occ.Stunned.Value)
 						and cd.Stamina.Value >= DASH_STAM
 						and now - lastDash >= (if (pdOpen or (not s.human)) then DASH_CD else DASH_HUMAN_CD)
@@ -1571,8 +1834,10 @@ local function runMatch(s)
 					-- v1.41: หลบเนียนแล้วสวนด้วยหมัดหนักฟรี (ปิดเป็นค่าเริ่มต้น)
 					-- ต้องกัน easing ไว้ด้วย เพราะเงื่อนไข heavy ข้างล่างห้ามหมัดหนักทุกกรณีระหว่าง easing (ยกเว้น solo)
 					-- ถ้าไม่กันจะพังกติกาถ่วงจังหวะช่วงแรกให้ stats ดูไม่เป็นคน
-					local adren = cd:FindFirstChild("Adrenaline")
 					local pdFree = s.pdHeavyOn and pdStrike and (s.solo or (not easing))
+					-- v1.46: อ่าน Adrenaline เฉพาะตอน pdFree จริง (v1.43 วางไว้ก่อนเช็ค = หาชื่อทุก tick
+					-- ทั้งที่ค่าเริ่มต้นปิดหมัดหนักหลังหลบ = ทำงานฟรีรอบละ 0.02 วิโดยไม่มีผลกับพฤติกรรม)
+					local adren = if pdFree then cd:FindFirstChild("Adrenaline") else nil
 					if pdFree and adren then
 						adrSum = adrSum + adren.Value
 						adrN = adrN + 1
@@ -1606,7 +1871,9 @@ local function runMatch(s)
 					-- v1.44 เพิ่ม "อีกฝ่ายน็อค" เพราะวัดจากแมทจริง: แมทชนะมี stunP 64 แมทแพ้ 50
 					-- หน้าต่างสตันคือช่วงหมัดลง 85.7% ฟรีๆ ไม่เร่งจังหวะช่วงนี้ = แพ้โอกาสปิดแมท
 					-- v1.45 เร่งเหมือนกันตอนการ์ดเขาพัง (หน้าต่างที่หมัดเราไม่โดนบล็อก)
-					local gapBase = if (iWin or chaining or tired or rushAll or oppStunned or oppBlockBroken) then math.min(s.gap, WIN_GAP)
+					local gapBase = if (iWin or chaining or tired or rushAll or oppStunned or oppBlockBroken
+						or oppNoPd or oppNoDash or (oppGuarding and guardLow)
+						or (s.dashPunishOn and dpPunish)) then math.min(s.gap, WIN_GAP)
 						elseif easing then s.gap * easeMul else s.gap
 					-- สวนหมัด: ส่งทันทีที่อีกฝ่ายกำลังเหวี่ยงและหน้าต่างสวนของเขายังเปิด ไม่ต้องรอจังหวะ gap
 					-- v1.37 เพิ่มเส้นทางที่สอง: หลังหลบเนียน (pdStrike) ให้สวนเลย ยังอยู่ในกรอบเกม
@@ -1614,20 +1881,24 @@ local function runMatch(s)
 					local counter = (not passive) and canPunch and dist <= s.range
 						and ((s.counter and swing and CounterWindow.IsOpen(ochar)) or (s.dash and pdStrike))
 					-- ของเดิมอ่านจาก Occupied ซึ่งไม่ replicate สำหรับผู้เล่นอื่น = เงื่อนไขนี้ false ตลอด (m2 ไม่เคยถูกเลือกเพราะเขายกการ์ด)
-					local oppGuarding = (ocd and ocd.Blocking.Value) == true
+					-- v1.47 ย้าย oppGuarding ขึ้นไปไว้หลัง oppBlockBroken แล้ว (gapBase ต้องใช้คู่กับ guardLow)
 					-- v1.41 ต้องรู้ว่าเขายกการ์ดก่อนตัดสิน feint/heavy เพื่อนับหมัดเบาที่ลงตอนเขายกการ์ด
 					-- ยังไม่เคยวัดในเกมว่าต้องตีเบากี่ลูกถึงลดการ์ดหมด ตัวเลขในเมนูจึงเป็นแค่ค่าตั้งต้น
 					-- v1.45: การ์ดเขาพังแล้ว (BlockBroken) = ไม่ต้องชิปต่อ ปล่อยหนักซ้ำหน้าต่างนั้นได้เลย
 					local warm = s.guardBreakOn and oppGuarding and (not oppStunned) and (not oppBlockBroken)
-						and guardLightsN < s.guardLights
+						and guardLightsN < s.guardLights and (not guardLow)
 					-- อัปเดตสถานะการ์ดทุก tick: เริ่มยกใหม่ = เริ่มนับ 0, ปล่อยการ์ด = ล้างตัวนับ
 					if not oppGuarding then guardLightsN, wasGuarding = 0, false elseif not wasGuarding then wasGuarding, guardLightsN = true, 0 end
 					-- หมัดหลอก = ตามด้วย m2 ตอน animation ของ m1 ยังวิ่งอยู่ ช่วงนั้นเกมปิด CanPunch ไว้ เลยเช็คแค่เขายิง Punching
 					local since = now - lastFire
+					local mixHeavyOK = (not s.mixOn) or (mixHeavyN < MIX_MAX_HEAVY and now - lastHeavyAt >= MIX_HEAVY_CD)
+					local mixFeintOK = (not s.mixOn) or (mixFeintN < MIX_MAX_FEINT and now - lastFeint >= MIX_FEINT_CD)
 					local feint = s.feint and (not passive) and (not easing) and dist <= s.range and occ.Punching.Value
 						and (not occ.Stunned.Value) and (not occ.Dashing.Value)
 						and since >= FEINT_AFTER and since <= FEINT_BY and now - lastFeint >= FEINT_CD
 						and (not pdFree) and (not warm)
+						and (not s.pdM1On or not pdStrike) and (not (s.dashPunishOn and dpPunish))
+						and (not s.mixOn or mixFeintOK)
 					-- เลือกหนักเมื่อเขายกการ์ดรอ (m2 เจาะการ์ด) หรือตอนปิดโหมด m1 รัว
 					-- บวกอีกข้อ: ฝ่ายที่ต้องทำ knockdown ให้ครบโควตา ต่อยหนักตั้งแต่ต้น เพราะหมัดเบา
 					-- ใช้หลายหมัดกว่าจะลงหนึ่งครั้ง เป็นสาเหตุหลักที่แมทลากยาว (ผู้ชนะยังชกเบา+ช้าอยู่ดี)
@@ -1650,13 +1921,23 @@ local function runMatch(s)
 					-- เพราะหน้าต่างนั้นหมัดเขาหลุดไปแล้ว
 					local tradeRisk = threat and (not pdFree)
 					-- v1.45: ตอนการ์ดเขาพัง หนักลงเต็มไม่โดนบล็อก = ปล่อยได้แม้ยังไม่เข้าเงื่อนไขอื่น
+					local mixFree = oppStunned or oppBlockBroken or (oppGuarding and guardLow) or pdFree
 					local heavy = pdFree or ((not tradeRisk) and (not openFeint) and ((not easing) or s.solo)
+						and ((not s.mixOn) or mixHeavyOK or mixFree)
 						and (oppStunned or oppBlockBroken or oppGuarding or (not s.m1)
+						or oppNoPd or oppNoDash or (oppGuarding and guardLow)
 						or (pick and s.loserHeavy and not iWin)
-						or (closing and volley % 2 == 1) or math.random() < M2_CHANCE))
+						or (closing and volley % 2 == 1) or math.random() < (if s.mixOn then MIX_HEAVY_CHANCE else M2_CHANCE)))
 					-- v1.41 ระหว่างตีเบาลดการ์ด ห้ามออกหมัดหนักทุกเส้นทาง แต่ถ้า pdFree ทำงานพร้อมกันให้ pdFree ชนะ
 					-- เพราะหมัดหนักฟรีหลังหลบเนียนกันไม่ได้อยู่แล้ว และการ์ดไม่นับตอนนั้น
 					if warm and (not pdFree) then
+						heavy = false
+					end
+					-- v1.48 ถ้าเปิด both pdHeavyOn กับ pdM1On แล้ว pdM1On ชนะ (สวนเบา เร็วกว่าและแลกไม่เจ็บ)
+					if s.pdM1On and pdStrike then
+						heavy = false
+					end
+					if s.dashPunishOn and dpPunish then
 						heavy = false
 					end
 					-- ตอนมีหมัดเขากำลังจะถึงเรา ให้สิทธิ์การ์ดกับการหลบก่อนชก
@@ -1664,7 +1945,7 @@ local function runMatch(s)
 					-- เขายกการ์ดค้างอยู่ก็ชกต่อได้ถ้าอีกฝ่ายน็อค (guardUntil คือหางการ์ดรอบก่อน ไม่ใช่กติกาเกม)
 					-- strike = เพิ่งสวน/เพิ่งหลบเนียนมา ข้ามเฉพาะหางที่ระบบของเราเองตั้งไว้ (turtle/rest/guard/yank/gap)
 					-- ยังเคารพสิ่งที่เกมบังคับ: CanPunch, stamina, ระยะ และจังหวะปล่อยหมัดหนักที่กดค้างอยู่
-					local strike = counter or pdStrike
+					local strike = counter or pdStrike or (s.dashPunishOn and dpPunish)
 					local due = dist <= s.range and (not cut) and (not weary) and (not lowStam) and (not passive)
 						and now >= releaseAt and (strike or ((not yank) and (not turtle) and now >= restUntil))
 						and (strike or oppStunned or now >= guardUntil)
@@ -1763,6 +2044,46 @@ local function runMatch(s)
 							end
 							-- v1.41 จำไว้ว่าลูกที่เพิ่งยิงเป็นหมัดหนักไหม ไว้รู้ตอนหมัดลงว่าเป็นเบาลดการ์ดหรือไม่
 							lastShotHeavy = isHeavy
+							-- v1.47 จำว่าลูกนี้ยิงตอนหลอดอีกฝ่ายต่ำไหม (ประมาณเหมือน guardLightsN เพราะหมัดบิน ~0.15 วิ)
+							lastShotG = (oppGuarding and guardLow) == true
+							lastShotP = oppNoPd == true
+							lastShotS = oppNoDash == true
+							if lastShotG then
+								ogF = ogF + 1
+							end
+							if lastShotP then
+								opdF = opdF + 1
+							end
+							if lastShotS then
+								ostF = ostF + 1
+							end
+							local kind = "m1"
+							if feint then
+								kind = "fn"
+							elseif isHeavy then
+								kind = "m2"
+							end
+							lastShotKind = kind
+							if kind == "m1" then
+								m1T = m1T + 1
+							elseif kind == "m2" then
+								m2T = m2T + 1
+								lastHeavyAt = now
+							else
+								fnT = fnT + 1
+								lastHeavyAt = now
+							end
+							if s.mixOn then
+								mixPush(kind)
+							end
+							lastShotPM = (s.pdM1On and pdStrike) == true
+							if lastShotPM then
+								pmT = pmT + 1
+							end
+							lastShotDP = (s.dashPunishOn and dpPunish) == true
+							if lastShotDP then
+								dpF = dpF + 1
+							end
 							-- v1.41 นับหมัดหนักที่ยิงใส่การ์ด (ไว้ดูใน stats ว่าโหมดลดการ์ดทำงานจริง)
 							if s.guardBreakOn and oppGuarding and isHeavy then
 								gbN = gbN + 1
@@ -1791,7 +2112,7 @@ local function runMatch(s)
 								pdFire = pdFire + 1
 							end
 							-- v1.41 นับหมัดหนักฟรีหลังหลบเนียนที่ยิงออกจริง (ไว้ดูใน stats)
-							if pdFree then
+							if pdFree and not (s.pdM1On and pdStrike) then
 								pdHvyN = pdHvyN + 1
 							end
 							if counter then
@@ -1823,7 +2144,15 @@ local function runMatch(s)
 					else
 						-- การ์ดค้างตอนโดนรัว: ยกตอนมีหมัดเขากำลังจะถึง แม้ตอนนั้น animation หมัดเราวิ่งอยู่
 						-- (แบบเดิมบังคับว่าต้องไม่ได้ชก = การ์ดไม่ยกเลย Defended เป็น 0 ทั้งแมท)
-						local lowEn = cd.BlockEnergy.Value < GUARD_EN
+						local lowEn
+						if s.guardMeterOn then
+							local mv = cdVals(cd)
+							local mbe = mv and mv.mbe
+							lowEn = if mbe then cd.BlockEnergy.Value / math.max(1, mbe.Value) < GUARD_MIN_FRAC
+								else cd.BlockEnergy.Value < GUARD_EN
+						else
+							lowEn = cd.BlockEnergy.Value < GUARD_EN
+						end
 						if s.guard and (not passive) and (not blocking) and (not lowEn) and (threat or turtle)
 							and occ.CanBlock.Value and now - lastUnblock >= REBLOCK then
 							sendBlock(true)
@@ -1881,12 +2210,18 @@ local function runMatch(s)
 		-- v1.43 ค่าเฉลี่ยหลอด adrenaline (0-1) กับหลอด PerfectDodgeMeter ตอนหน้าต่างหลบเปิด (คูณ 100 เป็นเปอร์เซ็นต์)
 		local adrAvg = adrN > 0 and math.floor(100 * adrSum / adrN + 0.5) or 0
 		local pdmAvg = pdmN > 0 and math.floor(pdmSum / pdmN + 0.5) or 0
-		local snap = string.format("%ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s",
+		local snap = string.format("%s cfg=%s | %ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s og %s opd %s ost %s m1 %s m2 %s fn %s pm %s dp %s",
+			tostring(rec.ver), cfgTag,
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
 			tostring(stunFire), tostring(tradeFire), tostring(threatSeen), tostring(threatHvy),
 			tostring(pdTry), tostring(pdOk), tostring(pdFire), tostring(pdHvyN), tostring(cutN), tostring(fopN), tostring(fWinN),
-			if #why > 0 then table.concat(why, ",") else "-", tostring(gbN), tostring(ultBreakN), tostring(adrAvg), tostring(pdmAvg), tostring(myHvyN))
+			if #why > 0 then table.concat(why, ",") else "-", tostring(gbN), tostring(ultBreakN), tostring(adrAvg), tostring(pdmAvg), tostring(myHvyN),
+			string.format("%d/%d/%d", ogMin, ogF, ogL), string.format("%d/%d/%d", opdMin, opdF, opdL),
+			string.format("%d/%d/%d", ostMin, ostF, ostL),
+			string.format("%d/%d", m1T, m1L), string.format("%d/%d", m2T, m2L),
+			string.format("%d/%d", fnT, fnL), string.format("%d/%d", pmT, pmL),
+			string.format("%d/%d/%d", dpSeen, dpF, dpL))
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))

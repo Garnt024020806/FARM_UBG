@@ -52,6 +52,14 @@ local DEFAULTS = {
 	-- 2 ตัวเลือกใหม่จาก tip research ปิดเป็นค่าเริ่มต้น
 	ultBreakOn = false,
 	adrGateOn = false,
+	-- v1.47 3 ตัวเลือกอ่านหลอดของคู่ชก ปิดเป็นค่าเริ่มต้นทั้งหมด = เหมือน v1.46
+	guardMeterOn = false,
+	pdMeterOn = false,
+	stamMeterOn = false,
+	-- v1.48 3 ตัวเลือกเลิกซ้ำท่าเดิม/สอย m1 ปิดเป็นค่าเริ่มต้นทั้งหมด = เหมือน v1.47
+	mixOn = false,
+	pdM1On = false,
+	dashPunishOn = false,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -494,6 +502,60 @@ farmTab:CreateToggle({
 	value = cfg.adrGateOn,
 	callback = function(on)
 		cfg.adrGateOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "อ่านหลอดการ์ดอีกฝ่าย (Guard)",
+	description = "เปิด = ถ้าหลอดการ์ดเขาเหลือ 3 ใน 10 หรือน้อยกว่า เราจะเร่งชกและสอยหนัก (วัดสด: หมัดเบาที่โดนการ์ดลดหลอด ~4 หมัดหนัก ~12-16 จากหลอดเต็มราว 43 = เหลือ 30% แปลว่าอีกราว 3 หมัดเบาการ์ดพัง ไม่ได้พังด้วยหมัดเดียว); ปิด = เหมือนเดิม; ถ้าเกมไม่ส่งข้อมูลมาจะข้ามเอง; มีผลตั้งแต่แมทถัดไป",
+	flag = "GuardMeterOn",
+	value = cfg.guardMeterOn,
+	callback = function(on)
+		cfg.guardMeterOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "อ่านหลอด PD สองฝ่าย",
+	description = "เปิด = ถ้าหลอด PD เขาต่ำกว่า 30 เขาหลบเนียนไม่ได้ ให้รัวใส่ทันที; และถ้าหลอดเราต่ำกว่า 30 จะไม่เสีย dash กับช่องหลบเปล่าๆ; ปิด = เหมือนเดิม; มีผลตั้งแต่แมทถัดไป",
+	flag = "PdMeterOn",
+	value = cfg.pdMeterOn,
+	callback = function(on)
+		cfg.pdMeterOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "อ่านหลอดพลังอีกฝ่าย",
+	description = "เปิด = ถ้าหลอดพลังเขาต่ำกว่า 25 เขา dash หนีไม่ได้ ให้เร่งรัวหมัดหนัก; ปิด = เหมือนเดิม; มีผลตั้งแต่แมทถัดไป",
+	flag = "StamMeterOn",
+	value = cfg.stamMeterOn,
+	callback = function(on)
+		cfg.stamMeterOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "เลิกซ้ำท่าเดิม (m2/feint)",
+	description = "เปิด = จำกัด m2 กับ feint รวมกันไม่เกิน 2 ลูก และ feint ไม่เกิน 1 ลูก ใน 8 ลูกหลังสุด เว้นหมัดหนักติดกัน 1.2 วิ และ feint ติดกัน 2.5 วิ แล้วสุ่มหมัดหนักแค่ 12% (ของเดิม 25%) เพื่อไม่ให้อีกฝ่ายอ่านท่าเดิมออก; ปิด = เหมือนเดิม; มีผลตั้งแต่แมทถัดไป",
+	flag = "MixOn",
+	value = cfg.mixOn,
+	callback = function(on)
+		cfg.mixOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "หลบเนียนแล้วสอย m1",
+	description = "เปิด = หลังหลบเนียน สอยด้วยหมัดเบา m1 แทนหมัดหนักฟรี (เบากว่า เร็วกว่า แลกหมัดแล้วเจ็บน้อยกว่า); ปิด = เหมือนเดิม; ถ้าเปิดคู่กับ หมัดหนักฟรีหลังหลบเนียน ตัวนี้ชนะ; มีผลตั้งแต่แมทถัดไป",
+	flag = "PdM1On",
+	value = cfg.pdM1On,
+	callback = function(on)
+		cfg.pdM1On = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "สอยตอนอีกฝ่าย dash",
+	description = "เปิด = เห็นอีกฝ่าย dash แล้วสอย m1 ตอน dash ใกล้จบ หน้าต่างมาจากค่า DashClearTime ที่เกมเขียนไว้ล่วงหน้าเอง: ยิงก่อนจบ 0.16 วิ ถึงหลังจบ 0.30 วิ (วัดสด 2026-12-31: เกมบอกเวลาจบ dash ล่วงหน้า 0.07-0.32 วิ); ปิด = เหมือนเดิม; มีผลตั้งแต่แมทถัดไป",
+	flag = "DashPunishOn",
+	value = cfg.dashPunishOn,
+	callback = function(on)
+		cfg.dashPunishOn = on
 	end,
 })
 farmTab:CreateToggle({

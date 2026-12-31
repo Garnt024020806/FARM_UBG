@@ -13,6 +13,11 @@
     `farm_ui.luau` เขียนไฟล์นี้อย่างเดียวไม่เคยอ่านกลับ ส่วน `boxer_auto.luau:84` เรียก `loadFarmFile()`
     เฉพาะตอน `next(farm) == nil` และ `farm_boot.luau` โหลด `farm_ui` ก่อน `boxer_auto` จึงไม่เคยว่าง
     ผลคือโดนเปลี่ยนเซิร์ฟทีไร `punchRange` กลับเป็นค่าใน `DEFAULTS` ทุกครั้ง = ต้องแก้ที่ `DEFAULTS` ไม่ใช่ที่ไฟล์
+- **แก้คำอธิบายข้างบนให้ตรงความจริง (วัด 02:55): ค่า `punchRange` ที่ boot ใหม่ใช้จริงไม่ได้มาจาก `DEFAULTS`**
+  - `farm_ui.luau:127` สร้างหน้าต่าง Rayfield ด้วย `configuration = { autoSave = true, autoLoad = true, fileName = "GarnFarm_" .. pl.Name }` และ Rayfield เรียก `window:Load()` ตอนหน้าต่างแสดงครั้งแรก = **หลัง** ที่ merge `DEFAULTS` ไปแล้ว ค่าที่เคยเซฟไว้จึงชนะค่าในโค้ด
+  - หลักฐาน: lion ที่ re-boot ใหม่สดๆ `eval` คืน `_G.__farmUI._loadedConfigPath = Rayfield/Configurations/GarnFarm_lion007991.rfld` พร้อม `_loadedConfig.PunchRange = 6.5` ทั้งที่ในไฟล์ `DEFAULTS.punchRange = 5.0`
+  - ไฟล์เซฟอยู่ `Real\workspace\Rayfield\Configurations\GarnFarm_<ชื่อบัญชี>.rfld` (JSON, ~993 B) — 3 จอที่ทดสอบ (lion, DARK, KAT) ถูกดันกลับเป็น 5.0 แล้วด้วย `window.controls.PunchRange:Set(5.0)` ซึ่งเขียน `_G.__farm` เลื่อน slider และ auto-save ไปด้วยกัน = ไม่ต้อง re-boot ไม่ต้องแก้ไฟล์
+  - ผลกับงานครั้งหน้า: แก้ `DEFAULTS` อย่างเดียว **ไปไม่ถึงบัญชีที่เคยเปิดเมนูนี้** ต้อง `Set()` ผ่าน control หรือแก้/ลบ `.rfld` ของบัญชีนั้น (BURNING / dog / ios ยังเป็น 6.5 เพราะไม่ได้อยู่ในชุดทดสอบ)
 - `boxer_auto.luau` v1.49 — **เกตเช็คระยะก่อนต่อย (`reachGateOn`, ปิดเป็นค่าเริ่มต้น, bิต `rch`)**
   - `FLY_TIME = 0.15` ที่ใช้พยากรณ์ระยะที่เขาจะถอยต่อ **ต่ำกว่าเวลาจริง 2.3 เท่า** probe วัดเวลาตั้งแต่
     สั่ง `TryPunch` จนเกมบันทึกว่าหมัดลง = เฉลี่ย 0.35-0.40 วิ max 0.72 วิ → ตอนเขาเดินหนีจึงกดหมัด

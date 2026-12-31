@@ -4,8 +4,57 @@
 `farm_boot.luau` มีเลขแยก (`BOOT_VER`) เพราะมันเป็นคนดึงไฟล์อื่นมา
 
 ## 2026-12-31
+- `style_spin.luau` v1.2 + `farm_ui.luau` — **อ่านหน้าร้าน style จริงจาก client ที่ inject อยู่ (`ios498765320`) แล้วเจอสาเหตุที่ยิงแล้วเงียบ**
+  - **สาเหตุจริง: ฟิลด์ `Style` ใน `TrySpin` ต้องเป็น "คีย์ module" ไม่ใช่ข้อความบนหน้าจอ** —
+    `StyleShop.Initialize:1056-1065` เขียน attribute `DisplayedStyle = sourceTable[StyleSlot]`
+    โดย `sourceTable` คือ `u14.Styles` ที่เซิร์ฟส่งลงมา = คีย์ module (`LongGuard`, `EagleR`,
+    `Takamura`, `Joe`, `Monstrosity`, `SwitchHit`, `FirstHeroShiny`, ...) แล้ว `SpinScript:199`
+    ส่งค่านั้นต่อเป็น `TrySpin:Fire({RequestId = guid, Slot = displayedStyleSlot, Style = DisplayedStyle})`
+    v1.0 อ่านข้อความบนการ์ด ("LONG GUARD") ไปส่ง เซิร์ฟจึงทิ้งคำสั่งโดยไม่ตอบกลับมาเลย
+  - **แก้คำยืนยันผิดของ v1.1: "บั๊ก 1 ที่อยู่ร้านผิด" ไม่ใช่บั๊ก** — ต้นทางที่ inject อยู่คือ
+    `Players.ios498765320.PlayerGui.Main.StyleShop` จริง v1.0 เขียน path ถูก ต้องถอนข้อสรุปนั้น
+    (ส่วน `MainPC` ที่อ้างถึงในหัวข้อ v1.1 เป็นชื่อในโค้ดฝั่ง StarterGui ไม่ใช่ path ตอนรัน)
+  - v1.2 เลิกอ่าน attribute `DisplayedStyleSlot`/`DisplayedStyle` เพราะเกมเขียนมันเฉพาะตอนวาด
+    การ์ดช่อง (ร้านปิด = ค่าว่าง) เปลี่ยนไปขอ state ผ่าน bridge ที่เกมยิงเองตอนเปิดร้าน
+    `RequestStyleShopState:Fire()` -> push กลับมาทาง `UpdateSpinInfo` ของจริงที่อ่านได้รอบนี้:
+    `Styles` = 15 ช่อง (1=LongGuard 2=Freedom 3=BaldShiny 4=Surgeon 5=Ryu 6=Hitman 7=Akuma
+    8=Monstrosity 9=Takamura 10=DrillShiny 11=Chronos 12=NanomachinesShiny 13=IronFist 14=Hawk
+    15=Shotgun), `StyleSlot=15`, `Spins=1004`, `PitySpins=65`, `LuckySpins=66`,
+    `LockedStyleSlots={3,10,12,5,7}`, `BonusLegendary=Takamura`,
+    `Gamepasses={Slot2, FastSpins, Slot3, DoubleEmotes, MoreCrates}` + `{SpinPercent, SpinPrice=2000, LegendaryPity=100}`
+  - ตาราง style ในเมนูสร้างสดจาก `require(ReplicatedStorage.Modules.Styles)` ด้วยกติกาเดียวกับ
+    `RaritiesScript` (ไม่ Hidden และ Rarity ตรงระดับ หรือ Shiny=true สำหรับระดับ Shiny) =
+    Uncommon 5 / Rare 6 / Mythic 7 / Legendary 10 / Shiny 5 ตรงกับรูปหน้าร้านของผู้ใช้ทุกแถว
+    ระดับ Shiny เป็น module คนละตัวจริง (CoyoteShiny, DrillShiny, FirstHeroShiny=Sovereign,
+    GodspeedShiny, NanomachinesShiny) ไม่ใช่ "แบบเปลว" ของ style เดิม — และ Slugger ได้ 0.25%
+    ไม่ใช่ 0.0833% เพราะ `BonusLegendary=Takamura` หนัก 3 เท่า (ตัวหารระดับLegendary = 12)
+    `SpinPercent` ของจริง = Uncommon 63 / Rare 27 / Mythic 9 / Legendary 1 / Shiny 0.015
+    (Akuma/Ryu เป็น Limited ที่ 0% — หมุนจากแผงนี้ไม่ได้)
+  - **รันกติกาข้างบนกับ client UBG จริงซ้ำอีกครั้ง (31 ธ.ค. 2026, client id 101436) แล้วได้ 33 แถวตรงหน้าร้าน**:
+    Uncommon 5 / Rare 6 / Mythic 7 / Legendary 10 / Shiny 5 = CoyoteShiny, DrillShiny,
+    FirstHeroShiny(Sovereign), GodspeedShiny, NanomachinesShiny และ % ต่อตัว = 12.6 / 4.5 (Eagle) /
+    1.2857 / 0.0833 (Slugger 0.25 เพราะโบนัส) / 0.003 ตรงกับที่ร้านโชว์
+    ระหว่างตรวจเจอของใหม่: module มีตัว helper ที่ไม่มี DisplayName อยู่จริง (`GodspeedShinyFocus`,
+    Shiny=true, ไม่ Hidden) ถ้ากรองตามกติกา RaritiesScript อย่างเดียวจะโผล่มาเป็นแถวที่ 6 ของระดับ Shiny
+    v1.2 จึงกรองด้วยว่าต้องมี `DisplayName` ไม่ใช่ค่าว่าง (ทำให้เมนูไม่มีแถวชื่อประหลาด + ตัวเลข Shiny
+    กลายเป็นเฉลี่ยจาก 5 ตัวตรงร้าน)
+  - ตัดสวิตช์ "ได้ของแล้วใส่ให้เลย" ทิ้ง เพราะช่องที่หมุนคือช่องที่ใส่อยู่เดิมอยู่แล้ว
+    (`Initialize:1056` ตั้ง `Equipped.Visible` ให้การ์ดช่องนั้น และ `SlotScript:126` ไม่ให้คลิกซ้ำ)
+    ใส่ "ล็อกช่องเมื่อได้ของ" แทน ยิง `TryToggleLockSlot:Fire("<ตัวเลขช่องเป็นข้อความ>")` แบบที่
+    `SlotScript:87` ส่ง เพราะหมุนครั้งถัดไปจะทับของเพิ่งได้ — ปิดเป็นค่าเริ่มต้น
+  - รั้วความปลอดภัยที่เพิ่มจากของจริงที่อ่านได้: ไม่ซื้อสปินเอง (เห็น `SpinPrice=2000`),
+    ไม่หมุนช่องที่อยู่ใน `LockedStyleSlots`, ไม่หมุนช่องที่ style ไม่อยู่ในตารางหมุน (กันทับ
+    Akuma/Ryu ของ event), ข้ามตอนกำลังชก, และหยุดทันทีที่ของในช่องตรงตามที่ตั้ง
+  - รู้ผลหมุนได้จาก state เดิม (ไม่ต้องพึ่งอนิเมชั่น): `Styles[slot]` เปลี่ยน / `Spins` ลดลง /
+    `SpinSelectionRejected == RequestId` ที่เราส่ง = เซิร์ฟปฏิเสธ
+  - การอ่านครั้งนี้ไม่แก้ค่าเกม ไม่ยิงสปิน ไม่คลิก ไม่ซื้ออะไร ยิงแค่ `RequestStyleShopState`
+    ซึ่งเป็นคำสั่งที่เกมยิงเองตอนเปิดร้าน
+  - **ยัง UNVERIFIED** — ยังไม่ได้ยิงสปินจริงแม้แต่ครั้งเดียว (ต้องขออนุญาตก่อนเพราะเสียสปิน 1 ครั้ง
+    และ style ที่ใส่อยู่จะถูกทับ), ยังไม่ยืนยันว่าเซิร์ฟรับ `TrySpin` ตอนร้านปิด, และยังไม่เห็นว่า
+    เซิร์ฟ push `UpdateSpinInfo` เองตอนร้านปิดหรือต้องขอทุกรอบ — script จึงขอ state เองเป็นระยะ
 - `style_spin.luau` v1.1 + `farm_ui.luau` — **แก้ 2 จุดที่ทำให้ v1.0 ไม่ทำงานเลย (ผู้ใช้เทสแล้วรายงาน พร้อมรูปหน้าร้าน 5 ใบ)**
-  - **บั๊ก 1 ที่อยู่ร้านผิด** — v1.0 เขียนตายตัวว่า `PlayerGui.Main.StyleShop` แต่ร้านเป็น GUI ชั่วคราวที่
+  - **บั๊ก 1 ที่อยู่ร้านผิด** *(ข้อสรุปนี้ผิด — อ่าน client จริงในหัวข้อ v1.1 ข้างบน: path เดิมถูก)* —
+    v1.0 เขียนตายตัวว่า `PlayerGui.Main.StyleShop` แต่ร้านเป็น GUI ชั่วคราวที่
     เกมสร้าง/ลบตลอด และกรอบ ScreenGui ฝั่ง PC ก็น่าจะชื่อ `MainPC` (อ่านเจอ `StarterGui.MainPC.StyleShop.Spin.SpinScript`
     ในโค้ดเกม) ไม่ใช่ `Main` ที่ v1.0 เขียนไว้
     v1.1 ใช้วิธีเดียวกับที่ farm_ui ใช้กับร้านถุงมืออยู่แล้ว = `PlayerGui:FindFirstChild("StyleShop", true)`

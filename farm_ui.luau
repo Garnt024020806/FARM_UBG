@@ -58,12 +58,13 @@ local DEFAULTS = {
 	afkEvery = 30,
 	fpsOn = true,
 	-- หมุน style อัตโนมัติ (ไฟล์ style_spin.luau) ปิดเป็นค่าเริ่มต้น = ไม่หมุนเลย
+	-- spinStyle เก็บ "คีย์ module" ของเกม (ไม่ใช่ชื่อที่โชว์บนหน้าจอ) เพราะเซิร์ฟรับคีย์นี้
 	spinOn = false,
-	spinMode = "style",
-	spinStyle = "Basic",
+	spinMode = "rarity",
+	spinStyle = "Takamura",
 	spinRarity = "Legendary",
-	spinMax = 40,
-	spinEquip = true,
+	spinMax = 200,
+	spinLock = false,
 	spinDump = false,
 }
 for key, value in pairs(DEFAULTS) do
@@ -764,66 +765,153 @@ afkTab:CreateSlider({
 
 -- Style spin ----------------------------------------------------------------
 -- หมุนสุ่ม style ในร้านจนได้ของที่ตั้ง (style_spin.luau เป็นคนทำงาน)
--- ตาราง style + ระดับ + โอกาส = ตัวเลขที่หน้าร้านโชว์จริง (ผู้ใช้ capture 31 ธ.ค. 2026)
--- v1.0 เคยใช้ QuickPlayLeaderboardStyleCatalog ซึ่งเป็นตารางของกระดานคะแนน quickplay
--- มันไม่ตรงกับที่ร้านหมุนโชว์ (ร้านมีระดับ Shiny, ในนั้นไม่มี) farm_ui เป็นเจ้าของตารางนี้
--- เพราะ dropdown ต้องมีรายการตั้งแต่ตอนสร้างเมนู แล้วส่งต่อให้ตัวทำงานผ่าน cfg.spinTable
+-- v1.2: ใช้ "คีย์ module" ของเกม ไม่ใช่ข้อความบนหน้าจอ เพราะคีย์นั้นคือค่าที่เซิร์ฟเวอร์
+-- ตรวจใน TrySpin (เช่น Takamura = Slugger Style, EagleR = Eagle Style, Date = Corkscrew Style)
+-- ปกติอ่านตารางสดจาก require(ReplicatedStorage.Modules.Styles) ซึ่งเป็นตารางเดียวกับที่
+-- หน้าร้านใช้วาดแผง odds เอง ถ้า require ไม่ได้จึงใช้ SPIN_FALLBACK ด้านล่าง
+-- farm_ui เป็นเจ้าของตารางนี้ เพราะ dropdown ต้องมีรายการตั้งแต่ตอนสร้างเมนู
+-- แล้วส่งต่อให้ตัวทำงานผ่าน cfg.spinTable (ค่าใน cfg.spinStyle = คีย์ module)
 local spinTab = window:CreateTab({ name = "หมุน style", icon = 84750991656135 })
 local SPIN_TIERS = { "Uncommon", "Rare", "Mythic", "Legendary", "Shiny" }
-local SPIN_LIST = {
-	{ name = "Smash", tier = "Uncommon", pct = 12.6 },
-	{ name = "Long Guard", tier = "Uncommon", pct = 12.6 },
-	{ name = "Counter", tier = "Uncommon", pct = 12.6 },
-	{ name = "Turtle", tier = "Uncommon", pct = 12.6 },
-	{ name = "Basic", tier = "Uncommon", pct = 12.6 },
-	{ name = "Corkscrew", tier = "Rare", pct = 4.5 },
-	{ name = "Charge", tier = "Rare", pct = 4.5 },
-	{ name = "Hammer", tier = "Rare", pct = 4.5 },
-	{ name = "Trickster", tier = "Rare", pct = 4.5 },
-	{ name = "Dragonfish", tier = "Rare", pct = 4.5 },
-	{ name = "Eagle", tier = "Rare", pct = 4.5 },
-	{ name = "Dempsey", tier = "Mythic", pct = 1.29 },
-	{ name = "Hitman", tier = "Mythic", pct = 1.29 },
-	{ name = "Hands Low", tier = "Mythic", pct = 1.29 },
-	{ name = "Wolf", tier = "Mythic", pct = 1.29 },
-	{ name = "Bullet", tier = "Mythic", pct = 1.29 },
-	{ name = "Switch Hit", tier = "Mythic", pct = 1.29 },
-	{ name = "Surgeon", tier = "Mythic", pct = 1.29 },
-	{ name = "Slugger", tier = "Legendary", pct = 0.25 },
-	{ name = "Hawk", tier = "Legendary", pct = 0.0833 },
-	{ name = "Ghost", tier = "Legendary", pct = 0.0833 },
-	{ name = "Iron Fist", tier = "Legendary", pct = 0.0833 },
-	{ name = "Shotgun", tier = "Legendary", pct = 0.0833 },
-	{ name = "Freedom", tier = "Legendary", pct = 0.0833 },
-	{ name = "Chronos", tier = "Legendary", pct = 0.0833 },
-	{ name = "White Ash", tier = "Legendary", pct = 0.0833 },
-	{ name = "Supernova", tier = "Legendary", pct = 0.0833 },
-	{ name = "Deimos", tier = "Legendary", pct = 0.0833 },
-	{ name = "Nanomachines", tier = "Shiny", pct = 0.0047 },
-	{ name = "Sovereign", tier = "Shiny", pct = 0.0047 },
-	{ name = "Drill", tier = "Shiny", pct = 0.004 },
-	{ name = "Coyote", tier = "Shiny", pct = 0.0013 },
-	{ name = "Godspeed", tier = "Shiny", pct = 0.0001 },
+-- โอกาสของทั้งระดับต่อการหมุน 1 ครั้ง ตรงกับโฟลเดอร์ SpinPercent ในร้าน (อ่าน 31 ธ.ค. 2026)
+local SPIN_TIER_PCT = { Uncommon = 63, Rare = 27, Mythic = 9, Legendary = 1, Shiny = 0.015 }
+-- ตัวที่เกมเพิ่มน้ำหนักเป็น 3 เท่า (state BonusLegendary) = Slugger 0.25% ขณะที่ตัวอื่น 0.0833%
+local SPIN_BONUS = "Takamura"
+local SPIN_FALLBACK = {
+	{ key = "Sendo", name = "Smash Style", tier = "Uncommon" },
+	{ key = "LongGuard", name = "Long Guard Style", tier = "Uncommon" },
+	{ key = "Miyata", name = "Counter Style", tier = "Uncommon" },
+	{ key = "Turtle", name = "Turtle Style", tier = "Uncommon" },
+	{ key = "Basic", name = "Basic Style", tier = "Uncommon" },
+	{ key = "Date", name = "Corkscrew Style", tier = "Rare" },
+	{ key = "Charge", name = "Charge Style", tier = "Rare" },
+	{ key = "Hammer", name = "Hammer Style", tier = "Rare" },
+	{ key = "Aoki", name = "Trickster Style", tier = "Rare" },
+	{ key = "Dragonfish", name = "Dragonfish Style", tier = "Rare" },
+	{ key = "EagleR", name = "Eagle Style", tier = "Rare" },
+	{ key = "Ippo", name = "Dempsey Style", tier = "Mythic" },
+	{ key = "Hitman", name = "Hitman Style", tier = "Mythic" },
+	{ key = "Saeki", name = "Hands Low Style", tier = "Mythic" },
+	{ key = "Volk", name = "Wolf Style", tier = "Mythic" },
+	{ key = "Bullet", name = "Bullet Style", tier = "Mythic" },
+	{ key = "SwitchHit", name = "Switch Hit Style", tier = "Mythic" },
+	{ key = "Surgeon", name = "Surgeon Style", tier = "Mythic" },
+	{ key = "Takamura", name = "Slugger Style", tier = "Legendary" },
+	{ key = "Hawk", name = "Hawk Style", tier = "Legendary" },
+	{ key = "Ghost", name = "Ghost Style", tier = "Legendary" },
+	{ key = "IronFist", name = "Iron Fist Style", tier = "Legendary" },
+	{ key = "Shotgun", name = "Shotgun Style", tier = "Legendary" },
+	{ key = "Freedom", name = "Freedom Style", tier = "Legendary" },
+	{ key = "Chronos", name = "Chronos Style", tier = "Legendary" },
+	{ key = "Joe", name = "White Ash Style", tier = "Legendary" },
+	{ key = "Supernova", name = "Supernova Style", tier = "Legendary" },
+	{ key = "Monstrosity", name = "Deimos Style", tier = "Legendary" },
+	{ key = "NanomachinesShiny", name = "Nanomachines Style", tier = "Shiny" },
+	{ key = "FirstHeroShiny", name = "Sovereign Style", tier = "Shiny" },
+	{ key = "DrillShiny", name = "Drill Style", tier = "Shiny" },
+	{ key = "CoyoteShiny", name = "Coyote Style", tier = "Shiny" },
+	{ key = "GodspeedShiny", name = "Godspeed Style", tier = "Shiny" },
 }
-local spinByName, spinTierOf = {}, {}
-for _, s in ipairs(SPIN_LIST) do
-	spinByName[s.name:upper()] = s.name
-	spinTierOf[s.name] = s.tier
-end
-cfg.spinTable = { tiers = SPIN_TIERS, list = SPIN_LIST, byName = spinByName, tierOf = spinTierOf }
 
--- รายการใน dropdown เขียนว่า "ชื่อ | ระดับ (โอกาส)" แล้วดึงชื่อกลับจากข้อความ (worker ก็เทียบแบบนี้)
+local function buildSpinTable()
+	local rows = {}
+	local ok, styles = pcall(function()
+		local rs = game:GetService("ReplicatedStorage")
+		local m = rs and rs:FindFirstChild("Modules")
+		local f = m and m:FindFirstChild("Styles")
+		if not f then
+			return nil
+		end
+		return require(f)
+	end)
+	if ok and type(styles) == "table" then
+		-- กติกาเดียวกับ RaritiesScript: ตัวที่ไม่ Hidden และ (Rarity ตรงระดับ หรือ Shiny=true สำหรับระดับ Shiny)
+		-- ต้องมี DisplayName ด้วย — ใน module มีตัวที่ไม่มีชื่ออยู่จริง (GodspeedShinyFocus) ซึ่งเป็นไฟล์ helper ไม่ใช่ของในร้าน
+		for key, v in pairs(styles) do
+			if type(v) == "table" and not v.Hidden then
+				local tier = if v.Shiny == true then "Shiny" else (if type(v.Rarity) == "string" then v.Rarity else nil)
+				local keep = false
+				for _, t in ipairs(SPIN_TIERS) do
+					if t == tier then
+						keep = true
+					end
+				end
+				local disp = if type(v.DisplayName) == "string" and v.DisplayName ~= "" then v.DisplayName else nil
+				if keep and disp then
+					rows[#rows + 1] = { key = key, name = disp, tier = tier }
+				end
+			end
+		end
+	end
+	if #rows == 0 then
+		for _, s in ipairs(SPIN_FALLBACK) do
+			rows[#rows + 1] = { key = s.key, name = s.name, tier = s.tier }
+		end
+	end
+	local out = { tiers = SPIN_TIERS, list = rows, byKey = {}, byUpper = {}, tierOf = {}, keysFor = {}, pctOf = {}, rawOf = {} }
+	for _, t in ipairs(SPIN_TIERS) do
+		out.keysFor[t] = {}
+	end
+	for _, s in ipairs(rows) do
+		out.byKey[s.key] = s
+		out.tierOf[s.key] = s.tier
+		out.byUpper[s.key:upper()] = s.key
+		out.byUpper[s.name:upper()] = s.key
+		out.byUpper[s.name:upper():gsub("%s+STYLE$", "")] = s.key
+		local n = out.keysFor[s.tier]
+		n[#n + 1] = s.key
+	end
+	-- % ต่อ 1 ตัว = % ของระดับ หารจำนวนตัวของระดับนั้น (ตัวหาร +2 สำหรับตัวโบนัสที่ถูกนับ 3 เท่า)
+	for _, t in ipairs(SPIN_TIERS) do
+		local n = #out.keysFor[t]
+		if out.tierOf[SPIN_BONUS] == t then
+			n += 2
+		end
+		out.rawOf[t] = if n > 0 then (SPIN_TIER_PCT[t] or 0) / n else 0
+		out.pctOf[t] = math.floor(out.rawOf[t] * 10000) / 10000
+	end
+	for _, s in ipairs(rows) do
+		-- ระดับ Shiny เกมไม่ได้แจกน้ำหนักเท่ากันทุกตัว ตัวเลขที่โชว์จึงเป็นค่าเฉลี่ย
+		local p = out.pctOf[s.tier]
+		if s.key == SPIN_BONUS then
+			p = math.floor(out.rawOf[s.tier] * 3 * 10000) / 10000
+		end
+		s.pct = p
+	end
+	local rank = {}
+	for i, t in ipairs(SPIN_TIERS) do
+		rank[t] = i
+	end
+	table.sort(rows, function(x, y)
+		if rank[x.tier] ~= rank[y.tier] then
+			return rank[x.tier] < rank[y.tier]
+		end
+		return x.name < y.name
+	end)
+	return out
+end
+cfg.spinTable = buildSpinTable()
+
+-- dropdown เขียน "ชื่อdisplay | ระดับ (โอกาส)" แล้วแปลงกลับเป็นคีย์ module
+local function spinLabelOf(s)
+	return s.name .. " | " .. s.tier .. " (" .. tostring(s.pct) .. "%)"
+end
 local spinOptions = {}
-for _, s in ipairs(SPIN_LIST) do
-	spinOptions[#spinOptions + 1] = s.name .. " | " .. s.tier .. " (" .. tostring(s.pct) .. "%)"
+for _, s in ipairs(cfg.spinTable.list) do
+	spinOptions[#spinOptions + 1] = spinLabelOf(s)
 end
-local function spinNameFor(label)
-	return (tostring(label):match("^(.-) | ") or cfg.spinStyle)
+local function spinKeyFor(label)
+	local nm = tostring(label):match("^(.-) | ")
+	if not nm then
+		return cfg.spinStyle
+	end
+	local up = nm:upper()
+	return cfg.spinTable.byUpper[up] or cfg.spinTable.byUpper[up:gsub("%s+STYLE$", "")] or cfg.spinStyle
 end
-local function spinLabelFor(name)
-	for _, o in ipairs(spinOptions) do
-		if o:match("^(.-) | ") == name then
-			return o
+local function spinLabelFor(key)
+	for _, s in ipairs(cfg.spinTable.list) do
+		if s.key == key then
+			return spinLabelOf(s)
 		end
 	end
 	return spinOptions[1]
@@ -832,7 +920,7 @@ end
 spinTab:CreateSection({ name = "หมุน style อัตโนมัติ" })
 spinTab:CreateToggle({
 	name = "หมุน style อัตโนมัติ",
-	description = "เปิด = สคริปต์หมุนสุ่ม style ในร้านให้เองเรื่อยๆ เฉพาะตอนที่ไม่ได้กำลังชก | ปิด = ไม่หมุนเลย | ต้องเปิดหน้าร้าน style ค้างไว้ และคลิกช่อง style ที่จะหมุน 1 ครั้งก่อน (สคริปต์ใช้ช่องที่เกมเลือกอยู่)",
+	description = "เปิด = สคริปต์สั่งหมุนให้เองเรื่อยๆ เฉพาะตอนที่ไม่ได้กำลังชก | ปิด = ไม่หมุนเลย | สคริปต์หมุนทับช่องที่ร้านเลือกอยู่ (ช่องที่ใส่ style อยู่) และอ่านสปินที่เหลือกับของในช่องจาก state ของเซิร์ฟ ไม่ต้องคลิกอะไรเพิ่ม",
 	flag = "SpinOn",
 	value = cfg.spinOn,
 	callback = function(on)
@@ -851,12 +939,12 @@ spinTab:CreateDropdown({
 })
 spinTab:CreateDropdown({
 	name = "style ที่อยากได้",
-	description = "ใช้ในโหมด 'style ที่เลือกไว้' เท่านั้น | เลขในวงเล็บคือโอกาสต่อ 1 ครั้งตามที่ร้านโชว์",
+	description = "ใช้ในโหมด 'style ที่เลือกไว้' เท่านั้น | เลขในวงเล็บคือโอกาสต่อ 1 ครั้งคำนวณจากที่ร้านโชว์ (ระดับ Shiny ไม่เท่ากันทุกตัว = ตัวเลขเป็นค่าเฉลี่ย)",
 	flag = "SpinStyle",
 	options = spinOptions,
 	value = spinLabelFor(cfg.spinStyle),
 	callback = function(name)
-		cfg.spinStyle = spinNameFor(name)
+		cfg.spinStyle = spinKeyFor(name)
 	end,
 })
 spinTab:CreateDropdown({
@@ -882,17 +970,17 @@ spinTab:CreateSlider({
 	end,
 })
 spinTab:CreateToggle({
-	name = "ได้ของแล้วใส่ให้เลย",
-	description = "เปิด = สั่ง Equip ช่องที่หมุนได้ทันที (เปลี่ยน style ที่ใช้ชกจริง) | ปิด = เก็บไว้เฉยๆ ให้กดใส่เอง",
-	flag = "SpinEquip",
-	value = cfg.spinEquip,
+	name = "ล็อกช่องเมื่อได้ของ",
+	description = "เปิด = พอได้ของที่ต้องการ สคริปต์สั่งล็อกช่องทันที (TryToggleLockSlot) กันการหมุนครั้งถัดไปทับของเพิ่งได้ | ปิด = หยุดอย่างเดียว ให้กดล็อกเอง",
+	flag = "SpinLock",
+	value = cfg.spinLock,
 	callback = function(on)
-		cfg.spinEquip = on
+		cfg.spinLock = on
 	end,
 })
 spinTab:CreateToggle({
-	name = "dump โครงสร้างร้าน",
-	description = "เปิดครั้งเดียวตอนร้าน style เปิดอยู่ = สคริปต์พิมพ์ชื่อกรอบในร้านลง console ของ Real (กด F9 ดู) ใช้ตอนหาว่าทำไมอ่านไม่เจอ ปิดเมื่อได้logแล้ว",
+	name = "dump state ของร้าน",
+	description = "เปิด = สคริปต์พิมพ์ค่าที่เซิร์ฟส่งมา (Styles/Spins/Pity/BonusLegendary) และจำนวน style ต่อระดับลง console ของ Real (กด F9 ดู) ทุก 30 วินาที ใช้ตอนอยากรู้ว่าเกมเห็นอะไรบ้าง",
 	flag = "SpinDump",
 	value = cfg.spinDump,
 	callback = function(on)
@@ -901,7 +989,7 @@ spinTab:CreateToggle({
 })
 spinTab:CreateText({
 	name = "spinNote",
-	text = "v1.1: สคริปต์ไม่กดปุ่มใดๆ (การจำลองคลิกใน Real เป็น no-op เงียบๆ) มันส่งคำสั่ง TrySpin ชุดเดียวกับที่ปุ่มส่ง และอ่านผลจากข้อความในร้าน + PlayerData.Style",
+	text = "v1.2: สคริปต์ไม่กดปุ่มใดๆ (การจำลองคลิกใน Real เป็น no-op เงียบๆ) มันยิง TrySpin ด้วย {RequestId, Slot, Style} แบบเดียวกับปุ่ม โดย Style = คีย์ module ที่เซิร์ฟต้องการ และอ่านผลจาก bridge UpdateSpinInfo (RequestStyleShopState) ไม่ใช่ข้อความบนหน้าจอ",
 })
 
 -- Status --------------------------------------------------------------------

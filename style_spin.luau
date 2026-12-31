@@ -3,30 +3,39 @@
 --   โหมด 1 "style ที่เจาะจง" = หมุนจนได้ style ตัวที่เลือก
 --   โหมด 2 "ระดับที่กำหนด"   = หมุนจนได้ style ที่มีระดับ (ความหายาก) ตรงกับที่เลือก
 --
--- v1.1 แก้ 2 จุดที่ทำให้ v1.0 ไม่ทำงานเลย (ผู้ใช้เทสแล้วรายงาน 31 ธ.ค. 2026)
---   1) ที่อยู่ของหน้าร้าน — v1.0 เขียนตายตัวว่า PlayerGui.Main.StyleShop แต่ร้านเป็น GUI ชั่วคราว
---      ที่เกมสร้าง/ลบตลอด และกรอบ ScreenGui ของ PC ก็ไม่ได้ชื่อ Main (farm_ui ใช้วิธี
---      FindFirstChild("StyleShop", true) กับร้านถุงมืออยู่ก่อนแล้ว จึงเอาวิธีเดียวกันมาใช้)
---   2) ตาราง style/ระดับ — v1.0 อ่านจาก QuickPlayLeaderboardStyleCatalog ซึ่งเป็นตารางของ
---      กระดานคะแนน quickplay ไม่ใช่ตารางหมุนของร้าน (ร้านมีระดับ Shiny, ในนั้นไม่มี)
---      v1.1 ใช้ตารางที่หน้าร้านโชว์จริงซึ่ง farm_ui เก็บไว้ (cfg.spinTable)
---   3) เพิ่มโหมด dump พิมพ์ชื่อกรอบในร้านลง console จะได้ไม่ต้องเดาโครงสร้างอีก
+-- v1.2 อ่านโครงสร้างจริงจาก client ที่ inject อยู่ (31 ธ.ค. 2026) แก้สาเหตุที่ยิงไปแล้วเงียบ
+--   1) ฟิลด์ Style ที่เซิร์ฟเวอร์รอ ต้องเป็น "คีย์ module" (Takamura / EagleR / Monstrosity ...)
+--      ไม่ใช่ข้อความที่โชว์บนหน้าจอ (SLUGGER STYLE) — อ้างอิง StyleShop.Initialize:1056-1065
+--      ที่เขียน attribute DisplayedStyle = sourceTable[StyleSlot] แล้ว SpinScript:199 ส่งต่อ
+--      TrySpin:Fire({RequestId = guid, Slot = displayedStyleSlot, Style = DisplayedStyle})
+--      v1.0/v1.1 ส่งข้อความบนหน้าจอ เซิร์ฟจึงทิ้งคำสั่งโดยไม่ตอบอะไรกลับมา
+--   2) เลิกพึ่ง attribute ของกรอบร้าน เพราะเกมเขียนมันเฉพาะตอนวาดการ์ดช่อง (ร้านปิด = ค่าว่าง)
+--      เปลี่ยนไปขอ state จาก bridge ที่เกมยิงเองตอนเปิดร้าน
+--        RequestStyleShopState:Fire() -> UpdateSpinInfo คืน
+--        {Styles, StyleSlot, Spins, PitySpins, LuckySpins, LockedStyleSlots, BonusLegendary}
+--        กับ {SpinPercent, SpinPrice, LegendaryPity}
+--   3) ตัด "ได้ของแล้วใส่ให้เลย" ทิ้ง เพราะช่องที่หมุนคือช่องที่ใส่อยู่เดิมแล้ว
+--      (Initialize:1056 ตั้ง Equipped.Visible ให้การ์ดช่องนั้น / SlotScript:126 ไม่ให้คลิกซ้ำ)
+--      ใส่ "ล็อกช่องเมื่อได้ของ" แทน เพราะหมุนครั้งถัดไปจะทับของเพิ่งได้ (TryToggleLockSlot)
 --
 -- script ไม่แตะปุ่ม: firesignal และ Connection:Fire เป็น no-op เงียบ ๆ ใน Real (อ่านจากเอกสาร
 -- API ของตัว executor เอง) การจำลองคลิกจึงดูเหมือนสำเร็จแต่ไม่มีอะไรเกิด
--- เลยส่งคำสั่ง TrySpin ชุดเดียวกับที่ปุ่มส่ง และใช้ช่อง/ของเดิมที่เกมเลือกไว้เองจาก attribute
+-- เลยส่งคำสั่ง TrySpin ชุดเดียวกับที่ปุ่มส่ง
 
 local pl = game.Players.LocalPlayer
 if not pl then
 	return
 end
 
-local LOOP = 1 -- เช็คทีละ 1 วินาที (ไม่ใช่ตอนชก ไม่ต้องถี่ถึง 0.02 วิ)
-local SPIN_TIMEOUT = 25 -- รอนานสุดต่อการหมุน 1 ครั้ง เกินนี้ถือว่าเกมไม่ตอบกลับมา
-local SETTLE = 1.2 -- เห็นผลเปลี่ยนแล้วรอให้อนิเมชั่นจบก่อนค่อยอ่านชื่อของที่ได้
-local SCAN_MISS = 5 -- ไม่เจอร้าน: เว้นห่าง ๆ ก่อนเดินหาใหม่ (recursive search ทั้ง PlayerGui แพง)
-local READ_TTL = 0.3 -- ให้อ่านใหม่ทุกครั้งที่ลูปถาม (ตั้งให้น้อยกว่าจังหวะเช็ค 1 วิ)
-local DUMP_LINES = 45 -- โหมด dump พิมพ์ได้มากสุดกี่บรรทัด
+local LOOP = 1 -- จังหวะเช็คหลัก ของจริงไม่ต้องถี่ระดับ 0.02 วิ
+local SPIN_TIMEOUT = 30 -- รอนานสุดต่อการหมุน 1 ครั้ง เกินนี้ถือว่าเซิร์ฟไม่ตอบกลับมา
+local PUSH_WAIT = 5 -- รอปush แรกหลังขอ state
+local ASK_EVERY = 3 -- ระหว่างรอผล ถ้าเงียบเกินนี้ให้ขอ state ใหม่เอง (บางทีร้านปิดแล้วเกมไม่ push)
+local RETRY_WAIT = 6 -- ตอนยังหมุนไม่ได้ เว้นจังหวะก่อนลองใหม่ กันสถานะกระพริบ/ยิงรัว
+local SCAN_MISS = 5 -- ไม่เจอกรอบร้าน: เว้นห่าง ๆ ก่อนเดินหาใหม่ (recursive search ทั้ง PlayerGui แพง)
+local TIERS = { "Uncommon", "Rare", "Mythic", "Legendary", "Shiny" }
+-- ตัวเลขสำรองตอนอ่าน SpinPercent จากร้านไม่ได้ (ตรงกับที่ร้านโชว์ 31 ธ.ค. 2026)
+local TIER_PCT = { Uncommon = 63, Rare = 27, Mythic = 9, Legendary = 1, Shiny = 0.015 }
 
 -- ------------------------------------------------------------ สถานะ
 local store = _G.__spin or {}
@@ -34,7 +43,7 @@ _G.__spin = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.log = rec.log or {}
-rec.ver = "v1.1"
+rec.ver = "v1.2"
 rec.stop = false
 rec.gen = (rec.gen or 0) + 1
 local myGen = rec.gen
@@ -74,30 +83,35 @@ local function yes(key, dflt)
 	return if v == nil then dflt else v == true
 end
 
--- ตาราง style อยู่ที่ farm_ui (dropdown ของเมนูก็สร้างจากตารางเดียวกันนี้)
-local function spinTable()
-	local tb = farm().spinTable
-	return if type(tb) == "table" and type(tb.byName) == "table" and type(tb.tierOf) == "table" then tb else nil
-end
+-- ------------------------------------------------------------ state ของร้าน (จากเซิร์ฟ)
+-- บาง push ส่งมาแค่บางฟิลด์ จึงต้อง merge ทับของเดิม (เกมเองก็ทำแบบนี้ใน MergeSpinData)
+local state = { rev = 0 }
+local pushConn = nil
 
--- ร้านเขียนชื่อตัวพิมพ์ใหญ่ บางแห่งมี (x3) หรือคำว่า Style ต่อท้าย ต้องตัดก่อนเทียบ
--- "EAGLE" / "Eagle Style" / "SLUGGER (x3)" -> "Eagle" / "Eagle" / "Slugger"
-local function toName(tb, text)
-	if type(text) ~= "string" or text == "" then
-		return nil
+local function merge(t)
+	if type(t) ~= "table" then
+		return
 	end
-	local t = text:upper():gsub("%s+", " "):match("^%s*(.-)%s*$")
-	t = t:gsub("%s*%b()", "")
-	t = t:gsub("[%.%?%!%-]+$", "")
-	t = t:gsub("%s+STYLE$", "")
-	t = t:gsub("%s+$", "")
-	return tb.byName[t]
+	for k, v in pairs(t) do
+		if type(k) == "string" then
+			state[k] = v
+			state.rev += 1
+		end
+	end
 end
 
--- ------------------------------------------------------------ ตัวส่งคำสั่ง
--- TrySpin / TryEquipSlot ไม่ใช่ RemoteEvent ธรรมดา เกมนี้ส่งผ่าน BridgeNet2
+local function onPush(a1)
+	if type(a1) ~= "table" then
+		return
+	end
+	merge(a1[1]) -- {SpinPercent, SpinPrice, LegendaryPity}
+	merge(a1[2]) -- {Styles, StyleSlot, Spins, PitySpins, LockedStyleSlots, ...}
+end
+
 local bridgeReady = false
-local TrySpin, TryEquipSlot = nil, nil
+local TrySpin, TryToggleLockSlot, RequestState = nil, nil, nil
+
+-- TrySpin / TryToggleLockSlot ไม่ใช่ RemoteEvent ธรรมดา เกมนี้ส่งผ่าน BridgeNet2
 local function ensureBridge()
 	if bridgeReady then
 		return true
@@ -113,33 +127,48 @@ local function ensureBridge()
 		return false
 	end
 	local a = mod:ReferenceBridge("TrySpin")
-	local b = mod:ReferenceBridge("TryEquipSlot")
-	if not a or not b then
-		rec.status = "BridgeNet2 ไม่มี TrySpin/TryEquipSlot"
+	local b = mod:ReferenceBridge("TryToggleLockSlot")
+	local c = mod:ReferenceBridge("UpdateSpinInfo")
+	local d = mod:ReferenceBridge("RequestStyleShopState")
+	if not a or not b or not c or not d then
+		rec.status = "BridgeNet2 ไม่มี TrySpin/UpdateSpinInfo/RequestStyleShopState"
 		return false
 	end
-	TrySpin, TryEquipSlot, bridgeReady = a, b, true
+	-- ฟัง push ครั้งเดียวทั้งรอบ: ทุกครั้งที่เซิร์ฟขยับ state จะเข้าที่นี่
+	local okc, conn = pcall(function()
+		if type(STATE) == "table" and type(STATE.connect) == "function" then
+			return STATE.connect(c, onPush)
+		end
+		return c:Connect(onPush)
+	end)
+	if not okc or not conn then
+		rec.status = "ฟัง UpdateSpinInfo ไม่ได้"
+		return false
+	end
+	pushConn = conn
+	TrySpin, TryToggleLockSlot, RequestState = a, b, d
+	bridgeReady = true
 	return true
 end
 
--- ------------------------------------------------------------ หาหน้าร้าน + อ่านข้อความ
+-- ขอ state ใหม่จากเซิร์ฟ แล้วรอให้มี push เข้ามาคืน
+local function refresh(maxWait)
+	local seen = state.rev
+	local ok = pcall(function()
+		RequestState:Fire()
+	end)
+	if not ok then
+		return false
+	end
+	local deadline = os.clock() + (maxWait or PUSH_WAIT)
+	while alive() and state.rev == seen and os.clock() < deadline do
+		task.wait(0.1)
+	end
+	return state.rev > seen
+end
+
+-- ------------------------------------------------------------ หากรอบร้าน
 local shopCache, missAt = nil, 0
-
--- กำลังชกอยู่ไหม = เกมเขียนชื่อคู่ชกค้างไว้ที่ CharacterData.Opponent
-local function inMatch()
-	local st = workspace.States:FindFirstChild(pl.Name)
-	local cd = st and st:FindFirstChild("CharacterData")
-	local opp = cd and cd:FindFirstChild("Opponent")
-	return opp ~= nil and opp.Value ~= nil
-end
-
--- style ที่เกมใส่อยู่จริง (server เขียนลงมาเอง เชื่อได้กว่าอ่านจากหน้าจอ)
-local function equipped()
-	local st = workspace.States:FindFirstChild(pl.Name)
-	local pd = st and st:FindFirstChild("PlayerData")
-	local s = pd and pd:FindFirstChild("Style")
-	return s and s.Value
-end
 
 local function shopFrame()
 	if shopCache and shopCache.Parent then
@@ -158,139 +187,230 @@ local function shopFrame()
 	return f
 end
 
--- อ่านทุกอย่างที่ต้องการในการเดิน tree ครั้งเดียว แล้ว cache ไว้ READ_TTL วินาที
--- current = style ที่ร้านโชว์อยู่, spinsLeft/pity/lucky = เลขบนหน้าจอ
--- ไม่เก็บ "รายชื่อ style ที่เห็นในร้าน" ไว้ใช้เทียบก่อน/หลัง เพราะแผง odds เขียนชื่อไว้
--- ครบทุกตัวอยู่แล้ว การขยายแผงจะทำให้เข้าใจผิดว่าหมุนได้ของใหม่
-local readCache = { at = 0, shop = nil, data = nil }
+-- กำลังชกอยู่ไหม = เกมเขียนชื่อคู่ชกค้างไว้ที่ CharacterData.Opponent
+-- ตอนชกไม่หมุน เพราะเปลี่ยน style กลางแมททำให้ท่าที่ใช้อยู่เปลี่ยนกลางคัน
+local function inMatch()
+	local st = workspace.States:FindFirstChild(pl.Name)
+	local cd = st and st:FindFirstChild("CharacterData")
+	local opp = cd and cd:FindFirstChild("Opponent")
+	return opp ~= nil and opp.Value ~= nil
+end
 
-local function readShop(shop, tb)
-	if readCache.shop == shop and readCache.data and os.clock() - readCache.at < READ_TTL then
-		return readCache.data
-	end
-	local out = { current = nil, spinsLeft = nil, pity = nil, lucky = nil, slotAt = nil, styleAt = nil, slotHost = nil }
-	local anchor = nil
-	for _, d in ipairs(shop:GetDescendants()) do
-		-- เกมเขียนว่าช่องไหนถูกเลือกไว้เป็น attribute ของกรอบ (ปุ่มหมุนอ่านจากตรงนี้)
-		-- ไม่รู้แน่ชัดว่าอยู่กรอบไหน จึงเก็บจากกรอบแรกที่เจอ
-		if out.slotAt == nil then
-			local a = d:GetAttribute("DisplayedStyleSlot")
-			local b = d:GetAttribute("DisplayedStyle")
-			if a ~= nil or b ~= nil then
-				out.slotAt = a
-				out.styleAt = b
-				out.slotHost = d:GetFullName()
-			end
+-- ------------------------------------------------------------ ตาราง style (จาก module ของเกม)
+local cat, catAt = nil, 0
+
+-- โฟลเดอร์ SpinPercent ในร้าน (NumberValue ต่อระดับ) ใช้แทนค่าสำรอง
+local function readPct()
+	local out = {}
+	local src = state.SpinPercent
+	if type(src) == "table" then
+		for _, t in ipairs(TIERS) do
+			out[t] = tonumber(src[t])
 		end
-		if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then
-			local t = d.Text
-			if type(t) == "string" and t ~= "" then
-				local up = t:upper()
-				if up:find("^SPINS LEFT") then
-					out.spinsLeft = tonumber((up:match("(%d+)")))
-				elseif up:find("^LUCKY SPINS") then
-					out.lucky = tonumber((up:match("(%d+)")))
-				elseif up:find("^PITY") then
-					out.pity = tonumber((up:match("(%d+)")))
-				end
-				if up:find("CURRENT STYLE") then
-					anchor = d.Parent
-				end
+		return out
+	end
+	local shop = shopFrame()
+	local f = shop and shop:FindFirstChild("SpinPercent", true)
+	if f then
+		for _, c in ipairs(f:GetChildren()) do
+			if c:IsA("NumberValue") then
+				out[c.Name] = tonumber(c.Value)
 			end
 		end
 	end
-	-- หัวข้อ "CURRENT STYLE:" อยู่คนละกรอบกับค่า (ค่าคือชื่อตัวใหญ่) มองหาจากพี่น้องร่วมพ่อ
-	if anchor then
-		for _, d in ipairs(anchor:GetChildren()) do
-			if d:IsA("TextLabel") then
-				local n = toName(tb, d.Text)
-				if n then
-					out.current = n
-					break
-				end
-			end
-		end
-	end
-	-- ถ้าอ่านจากหน้าจอไม่เจอ ใช้ style ที่เกมใส่ไว้จริงเป็นตัวสำรอง (ค่าเดียวกันตอนไม่ได้หมุนทับ)
-	if not out.current then
-		out.current = toName(tb, equipped())
-	end
-	readCache = { at = os.clock(), shop = shop, data = out }
 	return out
 end
 
--- พิมพ์โครงสร้างร้านลง console (โหมด dump) เพื่อหยุดการเดาชื่อกรอบ
-local function dumpShop(shop)
-	local lines = 0
-	for _, d in ipairs(shop:GetDescendants()) do
-		if lines >= DUMP_LINES then
-			note("dump ครบ " .. DUMP_LINES .. " บรรทัดแล้ว (ปิดสวิตช์ dump ได้)")
-			return
+-- หน้าร้านวาดแผง odds จาก require(ReplicatedStorage.Modules.Styles) ด้วยกติกาเดียวกัน
+-- (RaritiesScript): เอาตัวที่ไม่ Hidden และ (Rarity ตรงระดับ หรือ Shiny=true สำหรับระดับ Shiny)
+local function buildCatalog()
+	local ok, styles = pcall(function()
+		local rs = game:GetService("ReplicatedStorage")
+		local m = rs and rs:FindFirstChild("Modules")
+		local f = m and m:FindFirstChild("Styles")
+		if not f then
+			return nil
 		end
-		local extra = ""
-		if d:IsA("TextLabel") or d:IsA("TextButton") then
-			extra = " text=" .. tostring(d.Text):gsub("\n", " "):sub(1, 30)
-		end
-		local a = d:GetAttribute("DisplayedStyleSlot")
-		local b = d:GetAttribute("DisplayedStyle")
-		if a ~= nil or b ~= nil then
-			extra = extra .. " | DisplayedStyleSlot=" .. tostring(a) .. " DisplayedStyle=" .. tostring(b)
-		end
-		print(string.format("[spin-dump] %s %s%s", d.ClassName, d.Name, extra))
-		lines += 1
+		return require(f)
+	end)
+	if not ok or type(styles) ~= "table" then
+		return nil
 	end
+	local out = { byKey = {}, byUpper = {}, tierOf = {}, keysFor = {}, pctOf = {}, list = {}, tiers = TIERS }
+	for _, t in ipairs(TIERS) do
+		out.keysFor[t] = {}
+	end
+	for key, v in pairs(styles) do
+		if type(v) == "table" and not v.Hidden then
+			local tier = if v.Shiny == true then "Shiny" else (if type(v.Rarity) == "string" then v.Rarity else nil)
+			local want = false
+			for _, t in ipairs(TIERS) do
+				if t == tier then
+					want = true
+				end
+			end
+			if want then
+				-- ต้องมี DisplayName ด้วย: ใน module มีไฟล์ helper ที่ไม่มีชื่ออยู่จริง (GodspeedShinyFocus)
+				local disp = if type(v.DisplayName) == "string" and v.DisplayName ~= "" then v.DisplayName else nil
+				if disp then
+					local row = { key = key, name = disp, tier = tier }
+					out.byKey[key] = row
+					out.tierOf[key] = tier
+					out.byUpper[key:upper()] = key
+					out.byUpper[disp:upper()] = key
+					out.byUpper[disp:upper():gsub("%s+STYLE$", "")] = key
+					table.insert(out.keysFor[tier], key)
+					table.insert(out.list, row)
+				end
+			end
+		end
+	end
+	-- % ต่อ 1 style = % ของระดับ หารจำนวนของในระดับนั้น ตามที่ร้านคำนวณ
+	-- ตัวที่อยู่ใน BonusLegendary หนักกว่าเพื่อน 3 เท่า จึงบวกตัวหารเพิ่มอีก 2
+	local pct = readPct()
+	local bonus = if type(state.BonusLegendary) == "string" then state.BonusLegendary else nil
+	for _, t in ipairs(TIERS) do
+		local n = #out.keysFor[t]
+		if bonus and out.tierOf[bonus] == t then
+			n += 2
+		end
+		out.pctOf[t] = if n > 0 then (tonumber(pct[t]) or TIER_PCT[t] or 0) / n else 0
+	end
+	local rank = {}
+	for i, t in ipairs(TIERS) do
+		rank[t] = i
+	end
+	table.sort(out.list, function(x, y)
+		if rank[x.tier] ~= rank[y.tier] then
+			return rank[x.tier] < rank[y.tier]
+		end
+		return x.key < y.key
+	end)
+	return out
+end
+
+-- ใช้ตารางที่ farm_ui ส่งมาก่อน แล้วค่อยสร้างใหม่ทุก 60 วิ (BonusLegendary เปลี่ยนได้)
+local function catalog()
+	if cat and os.clock() - catAt < 60 then
+		return cat
+	end
+	local tb = farm().spinTable
+	if type(tb) == "table" and type(tb.byKey) == "table" and type(tb.keysFor) == "table" then
+		cat, catAt = tb, os.clock()
+		return cat
+	end
+	local live = buildCatalog()
+	if live then
+		cat, catAt = live, os.clock()
+		return cat
+	end
+	return nil
+end
+
+-- ชื่อในเมนู/ที่พิมพ์เอง -> คีย์ module ที่เซิร์ฟรู้จัก
+local function toKey(catTB, text)
+	if type(text) ~= "string" or text == "" then
+		return nil
+	end
+	local t = text:upper():gsub("%s+", " "):match("^%s*(.-)%s*$")
+	t = t:gsub("%s*%b()", "")
+	t = t:gsub("[%.%?%!%-]+$", "")
+	t = t:gsub("%s+STYLE$", "")
+	t = t:gsub("%s+$", "")
+	return catTB.byUpper[t] or catTB.byUpper[text:upper()]
+end
+
+local function displayName(catTB, key)
+	local row = catTB.byKey and catTB.byKey[key]
+	return if row then row.name else tostring(key)
 end
 
 -- ------------------------------------------------------------ ยิงคำสั่ง
--- เกมเขียนไว้ที่กรอบร้านว่าตอนนี้อันไหนถูกเลือกอยู่ (attribute) ต้องใช้ค่าของเกม
--- เพราะเซิร์ฟเวอร์ตรวจว่า Slot/Style ตรงกับที่หน้าร้านแสดงจริง
-local function fireSpin(shop, slot, shown)
+-- เกมเขียน RequestId ไว้ที่กรอบร้านเพื่อให้ดักเคสเซิร์ฟปฏิเสธ (SpinSelectionRejected)
+-- ไม่มีกรอบร้านก็ยังหมุนได้ แค่จะแยกไม่ออกว่า "ถูกปฏิเสธ" หรือ "ยังไม่มี response"
+local function fireSpin(slot, key)
 	local guid = game:GetService("HttpService"):GenerateGUID(false)
-	pcall(function()
-		shop:SetAttribute("NormalSpinRequestId", guid)
-	end)
+	local shop = shopFrame()
+	if shop then
+		pcall(function()
+			shop:SetAttribute("NormalSpinRequestId", guid)
+		end)
+	end
 	local ok, err = pcall(function()
-		TrySpin:Fire({ RequestId = guid, Slot = slot, Style = shown })
+		TrySpin:Fire({ RequestId = guid, Slot = slot, Style = key })
 	end)
-	return ok, err
+	return guid, ok, err
 end
 
--- ผลของการหมุนไม่มีปุ่มส่งกลับมา จึงวัดจาก 3 สัญญาณที่เกมเขียนเอง (คืนชื่อสัญญาณที่เจอ)
-local function waitResult(shop, tb, before)
-	local beforeEquip = equipped()
-	local beforeLeft = before.spinsLeft
+-- ผลการหมุนไม่มี bridge ตอบเฉพาะ จึงวัดจาก state ชุดเดิมที่ขยับ (Styles/Spins)
+-- คืน "rejected" / "ofเปลี่ยน" / "สปินลด" / nil (หมดเวลา)
+local function waitResult(guid, slot, beforeKey, beforeSpins)
 	local deadline = os.clock() + SPIN_TIMEOUT
+	local lastAsk = os.clock()
 	while alive() and os.clock() < deadline do
-		task.wait(1) -- จังหวะเช็คผล: สปิน 1 ครั้งอนิเมชั่นยาวเกินนี้เยอะ
-		local now = readShop(shop, tb)
-		if now.spinsLeft and beforeLeft and now.spinsLeft < beforeLeft then
-			return "สปินลด", now
+		task.wait(0.25)
+		if state.SpinSelectionRejected == guid then
+			return "rejected"
 		end
-		if now.current and now.current ~= before.current then
-			return "โชว์เปลี่ยน", now
+		local styles = state.Styles
+		if type(styles) == "table" and styles[slot] ~= nil and styles[slot] ~= beforeKey then
+			return "ของเปลี่ยน"
 		end
-		local eq = equipped()
-		if eq and eq ~= beforeEquip then
-			return "ใส่อยู่เปลี่ยน", now
+		local now = tonumber(state.Spins)
+		if now ~= nil and beforeSpins ~= nil and now < beforeSpins then
+			return "สปินลด"
+		end
+		if os.clock() - lastAsk > ASK_EVERY then
+			lastAsk = os.clock()
+			refresh(1.5)
 		end
 	end
-	return nil, nil
+	return nil
 end
 
-local function tryEquip(slot)
-	if type(slot) ~= "number" then
-		note("ใส่ style ให้ไม่ได้ เพราะเกมไม่ได้บอกว่าเลือกช่องไหน")
-		return
-	end
+-- ล็อกช่องทันทีที่ได้ของที่ต้องการ เพราะการหมุนครั้งถัดไปจะทับช่องเดิมทิ้ง
+-- เกมส่งตัวเลขเป็นข้อความ (numbers_only ของชื่อการ์ด) จึงส่งแบบเดียวกัน
+local function tryLock(slot)
 	local ok, err = pcall(function()
-		TryEquipSlot:Fire(slot)
+		TryToggleLockSlot:Fire(tostring(slot))
 	end)
-	note(if ok then "สั่งใส่ style ช่อง " .. slot else "สั่งใส่ไม่สำเร็จ " .. tostring(err):sub(1, 70))
+	note(if ok then "ล็อกช่อง " .. slot .. " แล้ว หมุนครั้งหน้าจะไม่ทับของที่ได้"
+		else "ล็อกช่องไม่ได้ " .. tostring(err):sub(1, 70))
+end
+
+-- พิมพ์ state + ตารางที่อ่านได้ลง console (โหมด dump) ตอนอยากรู้ว่าเกมเห็นอะไรบ้าง
+local function dumpState(catTB)
+	for k, v in pairs(state) do
+		if k ~= "rev" then
+			if type(v) == "table" then
+				local n = 0
+				for _ in pairs(v) do
+					n += 1
+				end
+				print("[spin-dump] state." .. k .. " = {" .. n .. "}")
+			else
+				print("[spin-dump] state." .. k .. " = " .. tostring(v))
+			end
+		end
+	end
+	if catTB then
+		for _, t in ipairs(TIERS) do
+			print(string.format("[spin-dump] %s: %d ตัว (%.4f%% ต่อตัว)", t, #catTB.keysFor[t], catTB.pctOf[t] or 0))
+		end
+	end
 end
 
 -- ------------------------------------------------------------ ลูปหลัก
 local wasOn = false
-local dumpedFor = nil
+local done = false -- ได้ของ + ล็อกช่องแล้ว = จบรอบ ต้องปิด/เปิดสวิตช์ใหม่ถึงเริ่มอีก
+local retryAt = 0
+local lastDump = 0
+
+local function later(msg, secs)
+	rec.status = msg
+	retryAt = os.clock() + (secs or RETRY_WAIT)
+end
+
 while alive() do
 	task.wait(LOOP)
 
@@ -302,127 +422,172 @@ while alive() do
 	-- เปิดสวิตช์ใหม่ = เริ่มนับรอบใหม่ ไม่งั้นพอชนเพดานครั้งแล้วจะไม่มีทางหมุนอีกเลย
 	if not wasOn then
 		wasOn = true
+		done = false
 		rec.spins = 0
 		rec.hits = 0
 	end
 
-	local tb = spinTable()
-	if not tb then
-		rec.status = "ตาราง style ยังไม่มี (เปิดเมนู farm_ui ก่อน)"
+	if done then
+		continue
+	end
+
+	if os.clock() < retryAt then
 		continue
 	end
 
 	if not ensureBridge() then
+		retryAt = os.clock() + RETRY_WAIT
+		continue
+	end
+
+	local catTB = catalog()
+	if not catTB then
+		later("ยังไม่มีตาราง style (รอ require Modules.Styles หรือเปิดเมนู farm_ui)")
 		continue
 	end
 
 	if inMatch() then
-		rec.status = "กำลังชกอยู่ รอให้จบแมทก่อน"
+		later("กำลังชกอยู่ รอให้จบแมทก่อน", LOOP)
 		continue
 	end
 
-	local shop = shopFrame()
-	if not shop then
-		rec.status = "ไม่เจอร้าน StyleShop ใน PlayerGui (เปิดร้าน style ค้างไว้)"
+	-- อ่านของจริงจากเซิร์ฟทุกครั้งที่ยังไม่มีในมือ หรือรอบก่อนเก่าเกิน 5 วิ
+	if state.Styles == nil or os.clock() - (state.at or 0) > 5 then
+		if not refresh() then
+			later("ขอ state ร้านไม่ได้ — เปิดร้าน style ค้างไว้ 1 ครั้งแล้วปิดก็ได้")
+			continue
+		end
+		state.at = os.clock()
+	end
+
+	local slot = tonumber(state.StyleSlot)
+	local cur = if slot ~= nil and type(state.Styles) == "table" then state.Styles[slot] else nil
+	if type(cur) ~= "string" then
+		later("ร้านยังไม่ได้เลือกช่อง style (StyleSlot=" .. tostring(state.StyleSlot) .. ") — คลิกช่องในร้าน 1 ครั้ง")
+		continue
+	end
+	if not catTB.byKey[cur] then
+		later("ช่อง " .. slot .. " เป็น " .. cur .. " ซึ่งไม่อยู่ในตารางที่หมุนได้ (เช่นของ event/จำกัด) — เปลี่ยนไปเลือกช่องอื่นในร้าน")
 		continue
 	end
 
-	-- dump ทีละครั้งต่อร้านหนึ่งกรอบ (ร้านถูกสร้างใหม่ได้ตลอด)
-	if yes("spinDump", false) and dumpedFor ~= shop then
-		dumpedFor = shop
-		note("dump โครงสร้างร้านลง console (กด F9 ใน Real)")
-		dumpShop(shop)
+	if type(state.LockedStyleSlots) == "table" then
+		local isLocked = false
+		for _, n in pairs(state.LockedStyleSlots) do
+			if tonumber(n) == slot then
+				isLocked = true
+			end
+		end
+		if isLocked then
+			later("ช่อง " .. slot .. " ถูกล็อกอยู่ — ปลดล็อกก่อนถึงจะหมุนช่องนี้ได้")
+			continue
+		end
 	end
 
 	local mode = if str("spinMode", "style") == "rarity" then "rarity" else "style"
-	local wantName = str("spinStyle", "")
-	local wantTier = str("spinRarity", "")
-	local maxSpins = math.max(1, math.floor(num("spinMax", 40)))
-	local equip = yes("spinEquip", true)
+	local wantTier = str("spinRarity", "Legendary")
+	local maxSpins = math.max(1, math.floor(num("spinMax", 200)))
+	local lockOnHit = yes("spinLock", false)
+	local wantKey = nil
 
-	if mode == "style" and not tb.byName[tostring(wantName):upper()] then
-		note("style ที่เลือกไม่อยู่ในตารางร้าน (" .. wantName .. ") เลือกใหม่ในเมนู")
-		continue
-	end
-	local tierOK = false
-	for _, t in ipairs(tb.tiers or {}) do
-		if t == wantTier then
-			tierOK = true
+	if mode == "style" then
+		local raw = str("spinStyle", "")
+		wantKey = catTB.byKey[raw] or toKey(catTB, raw)
+		if not wantKey then
+			note("style ที่เลือกไม่อยู่ในตารางร้าน (" .. raw .. ") เลือกใหม่ในเมนู")
+			retryAt = os.clock() + RETRY_WAIT
+			continue
+		end
+	else
+		if type(catTB.keysFor[wantTier]) ~= "table" or #catTB.keysFor[wantTier] == 0 then
+			note("ระดับที่เมนูส่งมาไม่รู้จักหรือไม่มีของ: " .. wantTier)
+			retryAt = os.clock() + RETRY_WAIT
+			continue
+		end
+		if (catTB.pctOf[wantTier] or 0) <= 0 then
+			note("ระดับ " .. wantTier .. " ตอนนี้โอกาส 0% หมุนไปก็ไม่ออก ตั้งระดับอื่นในเมนู")
+			retryAt = os.clock() + RETRY_WAIT
+			continue
 		end
 	end
-	if mode == "rarity" and not tierOK then
-		note("ระดับที่เมนูส่งมาไม่รู้จัก: " .. wantTier)
-		continue
+
+	local curTier = catTB.tierOf[cur] or "?"
+	rec.last = displayName(catTB, cur)
+	rec.lastRarity = curTier
+
+	if yes("spinDump", false) and os.clock() - lastDump > 30 then
+		lastDump = os.clock()
+		note("dump state ร้านลง console (กด F9 ใน Real)")
+		dumpState(catTB)
 	end
 
-	local data = readShop(shop, tb)
-
-	-- เกมเขียนไว้ที่กรอบร้านว่าตอนนี้อันไหนถูกเลือกอยู่ ต้องใช้ค่าของเกม
-	-- เพราะเซิร์ฟเวอร์ตรวจว่า Slot/Style ตรงกับที่หน้าร้านแสดงจริง
-	local slot = shop:GetAttribute("DisplayedStyleSlot") or data.slotAt
-	local shown = shop:GetAttribute("DisplayedStyle") or data.styleAt
-	if type(slot) ~= "number" or type(shown) ~= "string" then
-		-- แยก 2 เคสให้ตอนอ่าน log: ไม่มี attribute เลย (เกมไม่ได้เลือกช่อง) กับ มีแต่ค่าไม่ใช่แบบที่รอ
-		rec.status = if data.slotHost then "attribute อยู่ที่ " .. data.slotHost .. " แต่ค่าไม่ตรง (slot="
-			.. tostring(slot) .. " style=" .. tostring(shown) .. ")"
-		else "เกมยังไม่ได้เลือกช่อง style — คลิกช่องในร้าน 1 ครั้งก่อน"
-		continue
-	end
-	local locked = shop:FindFirstChild("CurrentSlotLocked", true)
-	if locked and locked.Value == true then
-		rec.status = "ช่องที่เลือกถูกล็อกอยู่ (เกมไม่ยอมให้หมุนช่องนี้)"
-		continue
-	end
-
-	rec.last = data.current or "?"
-	rec.lastRarity = if data.current then (tb.tierOf[data.current] or "?") else "?"
-	local nowTier = if data.current then tb.tierOf[data.current] else nil
-
-	if (mode == "style" and data.current == wantName) or (mode == "rarity" and nowTier == wantTier) then
-		rec.status = "ได้ " .. tostring(data.current) .. " ตามที่ตั้งแล้ว หยุดหมุน"
+	-- ของในช่องตรงตามที่ตั้งแล้ว = ไม่ต้องเสียสปินอีก
+	if (mode == "style" and cur == wantKey) or (mode == "rarity" and curTier == wantTier) then
+		rec.status = "ช่อง " .. slot .. " เป็น " .. rec.last .. " (" .. curTier .. ") ตามที่ตั้งแล้ว หยุดหมุน"
 		continue
 	end
 
 	if rec.spins >= maxSpins then
-		rec.status = "หมุนครบ " .. maxSpins .. " ครั้งแล้วไม่ได้ของ (ปิดแล้วเปิดใหม่เพื่อเริ่มนับใหม่)"
+		later("หมุนครบ " .. maxSpins .. " ครั้งแล้วไม่ได้ของ (ปิดแล้วเปิดสวิตช์เพื่อเริ่มนับใหม่)", 30)
 		continue
 	end
-	if data.spinsLeft ~= nil and data.spinsLeft <= 0 then
-		note("สปินเหลือ 0 ครั้ง — script นี้ไม่ซื้อสปินให้เอง")
+
+	local left = tonumber(state.Spins)
+	if left ~= nil and left <= 0 then
+		later("สปินฟรีหมดแล้ว — script นี้ไม่ซื้อสปินให้", 30)
 		continue
 	end
 
 	rec.spins += 1
-	local fired, ferr = fireSpin(shop, slot, shown)
+	local beforeSpins = left
+	local guid, fired, ferr = fireSpin(slot, cur)
 	if not fired then
 		note("ส่งคำสั่งหมุนไม่ได้ " .. tostring(ferr):sub(1, 70))
 		rec.spins -= 1
+		retryAt = os.clock() + RETRY_WAIT
 		continue
 	end
-	note(string.format("หมุนครั้งที่ %d ช่อง %s ของเดิม %s (สปินเหลือ %s)",
-		rec.spins, tostring(slot), shown, tostring(data.spinsLeft)))
+	note(string.format("หมุนครั้งที่ %d ช่อง %d ทับ %s (%s) สปินเหลือ %s",
+		rec.spins, slot, rec.last, curTier, tostring(left)))
 
-	local how, after = waitResult(shop, tb, data)
-	if not how then
-		note("หมุนไปแล้วแต่ไม่เห็นอะไรเปลี่ยนใน " .. SPIN_TIMEOUT .. " วิ = คำสั่งไม่ออก หรืออ่านผลไม่ถูกจุด")
+	local how = waitResult(guid, slot, cur, beforeSpins)
+	if how == "rejected" then
+		note("เซิร์ฟปฏิเสธการหมุนช่อง " .. slot .. " (SpinSelectionRejected) — ช่องนี้หมุนไม่ได้")
+		retryAt = os.clock() + RETRY_WAIT
+		continue
+	end
+	refresh(2) -- เอารอบที่เซิร์ฟเขียนครบทุกฟิลด์ก่อนค่อยตัดสิน
+	local styles = state.Styles
+	local got = if type(styles) == "table" then styles[slot] else nil
+	if how == nil then
+		note("ยิงคำสั่งไปแล้วแต่ state ไม่เปลี่ยนใน " .. SPIN_TIMEOUT .. " วิ — น่าจะถูกเซิร์ฟเมิน")
+		retryAt = os.clock() + RETRY_WAIT
+		continue
+	end
+	if type(got) ~= "string" then
+		later("อ่านผลไม่ได้: state ไม่มี Styles[" .. slot .. "]")
 		continue
 	end
 
-	task.wait(SETTLE)
-	after = readShop(shop, tb)
-	local got = after.current or data.current or "?"
-	local tier = tb.tierOf[got] or "?"
-	rec.last = got
-	rec.lastRarity = tier
-	local hit = if mode == "style" then got == wantName else (tier == wantTier)
+	local gotTier = catTB.tierOf[got] or "?"
+	local hit = if mode == "style" then got == wantKey else (gotTier == wantTier)
+	rec.last = displayName(catTB, got)
+	rec.lastRarity = gotTier
 	if hit then
 		rec.hits += 1
 	end
-	note(string.format("ได้ %s (%s) | สัญญาณที่เจอ: %s | %s",
-		got, tier, how, if hit then "ตรงตามที่ตั้ง" else "ไม่ตรงที่ตั้ง"))
-	if hit and equip then
-		tryEquip(slot)
+	note(string.format("ได้ %s (%s) | สัญญาณ: %s | %s",
+		rec.last, gotTier, how, if hit then "ตรงตามที่ตั้ง" else "ไม่ตรงที่ตั้ง"))
+	if hit and lockOnHit then
+		tryLock(slot)
+		done = true
+		rec.status = "ได้ " .. rec.last .. " แล้วล็อกช่อง " .. slot .. " ไว้ หยุดรอบนี้"
 	end
 end
 
 rec.status = "หยุดแล้ว"
+if pushConn then
+	pcall(function()
+		pushConn:Disconnect()
+	end)
+end

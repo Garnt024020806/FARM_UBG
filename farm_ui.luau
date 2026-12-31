@@ -57,6 +57,15 @@ local DEFAULTS = {
 	afkOn = true,
 	afkEvery = 30,
 	fpsOn = true,
+	-- หมุน style อัตโนมัติ (ไฟล์ style_spin.luau) ปิดเป็นค่าเริ่มต้น = ไม่หมุนเลย
+	spinOn = false,
+	spinMode = "style",
+	spinStyle = "Basic",
+	spinRarity = "Legendary",
+	spinSlot = 1,
+	spinMax = 40,
+	spinCash = 0,
+	spinEquip = true,
 }
 for key, value in pairs(DEFAULTS) do
 	if cfg[key] == nil then
@@ -754,6 +763,140 @@ afkTab:CreateSlider({
 	end,
 })
 
+-- Style spin ----------------------------------------------------------------
+-- หมุนสุ่ม style ในร้านจนได้ของที่ตั้ง (style_spin.luau เป็นคนทำงาน)
+-- รายการ style อ่านจากตารางที่เกมมีอยู่จริง ถ้าอ่านไม่ทันตอนเมนูสร้าง จะมีแค่ Basic ให้เลือก
+local spinTab = window:CreateTab({ name = "หมุน style", icon = 84750991656135 })
+local spinStyles = {}
+do
+	local ok, data = pcall(function()
+		local v = game:GetService("ReplicatedStorage"):FindFirstChild("QuickPlayLeaderboardStyleCatalog")
+		return game:GetService("HttpService"):JSONDecode(v.Value)
+	end)
+	if ok and type(data) == "table" and type(data.styles) == "table" then
+		for _, s in ipairs(data.styles) do
+			if type(s.id) == "string" and type(s.name) == "string" then
+				spinStyles[#spinStyles + 1] = { id = s.id, label = s.name .. " (" .. tostring(s.rarity or "?") .. ")" }
+			end
+		end
+	end
+end
+table.sort(spinStyles, function(a, b)
+	return a.label < b.label
+end)
+if #spinStyles == 0 then
+	spinStyles = { { id = "Basic", label = "BASIC (Uncommon)" } }
+end
+local function spinLabelFor(id)
+	for _, s in ipairs(spinStyles) do
+		if s.id == id then
+			return s.label
+		end
+	end
+	return spinStyles[1].label
+end
+local function spinIdFor(label)
+	for _, s in ipairs(spinStyles) do
+		if s.label == label then
+			return s.id
+		end
+	end
+	return cfg.spinStyle
+end
+
+spinTab:CreateSection({ name = "หมุน style อัตโนมัติ" })
+spinTab:CreateToggle({
+	name = "หมุน style อัตโนมัติ",
+	description = "เปิด = สคริปต์กดหมุนสุ่ม style ในร้านให้เองเรื่อยๆ เฉพาะตอนที่ไม่ได้กำลังชก | ปิด = ไม่หมุนเลย | ต้องเคยเปิดร้าน style อย่างน้อยหนึ่งครั้ง",
+	flag = "SpinOn",
+	value = cfg.spinOn,
+	callback = function(on)
+		cfg.spinOn = on
+	end,
+})
+spinTab:CreateDropdown({
+	name = "หยุดเมื่อได้",
+	description = "เลือกแบบเจาะจง = เอา style ที่ชื่อตรงกันเท่านั้น | เลือกระดับ = อะไรก็ได้ที่มีความหายากตรงกับที่เลือก (Shiny/ตัวที่เกมไม่ประกาศในตาราง จะนับเป็น ? และไม่ถือว่าสำเร็จ)",
+	flag = "SpinMode",
+	options = { "style ที่เลือกไว้", "ระดับ (ความหายาก) ที่เลือกไว้" },
+	value = if cfg.spinMode == "rarity" then "ระดับ (ความหายาก) ที่เลือกไว้" else "style ที่เลือกไว้",
+	callback = function(name)
+		cfg.spinMode = if name == "ระดับ (ความหายาก) ที่เลือกไว้" then "rarity" else "style"
+	end,
+})
+spinTab:CreateDropdown({
+	name = "style ที่อยากได้",
+	description = "ใช้ในโหมด 'style ที่เลือกไว้' เท่านั้น (ชื่อในวงเล็บคือความหายากที่เกมประกาศไว้)",
+	flag = "SpinStyle",
+	options = (function()
+		local out = {}
+		for _, s in ipairs(spinStyles) do
+			out[#out + 1] = s.label
+		end
+		return out
+	end)(),
+	value = spinLabelFor(cfg.spinStyle),
+	callback = function(name)
+		cfg.spinStyle = spinIdFor(name)
+	end,
+})
+spinTab:CreateDropdown({
+	name = "ระดับที่อยากได้",
+	description = "ใช้ในโหมด 'ระดับที่กำหนด' เท่านั้น | ยิ่งหายากยิ่งหมุนนาน และเพดานครั้งอาจหมดก่อน",
+	flag = "SpinRarity",
+	options = { "Uncommon", "Rare", "Mythic", "Legendary", "Limited" },
+	value = cfg.spinRarity,
+	callback = function(name)
+		cfg.spinRarity = name
+	end,
+})
+spinTab:CreateSlider({
+	name = "ช่องที่จะหมุน",
+	description = "เลขช่อง style ในร้าน (ช่อง 1 = ช่องหลัก) สคริปต์จะหมุนทับของในช่องนี้จนกว่าจะได้",
+	flag = "SpinSlot",
+	range = { 1, 3 },
+	increment = 1,
+	suffix = " ช่อง",
+	value = cfg.spinSlot,
+	callback = function(v)
+		cfg.spinSlot = v
+	end,
+})
+spinTab:CreateSlider({
+	name = "หมุนมากที่สุดกี่ครั้ง",
+	description = "นับตั้งแต่เปิดสวิตช์ ครบแล้วจะหยุดเอง (ปิดแล้วเปิดใหม่เพื่อเริ่มนับใหม่) กันหมุนไม่เลิก",
+	flag = "SpinMax",
+	range = { 1, 200 },
+	increment = 1,
+	suffix = " ครั้ง",
+	value = cfg.spinMax,
+	callback = function(v)
+		cfg.spinMax = v
+	end,
+})
+spinTab:CreateSlider({
+	name = "จ่ายได้สูงสุดต่อครั้ง",
+	description = "0 = ใช้เฉพาะสปินฟรีถ้าเกมให้มา ถ้าฟรีหมดแล้วจะหยุดไม่ซื้อเพิ่ม ตั้งเกิน 0 = ยอมจ่ายเงินในเกมครั้งละไม่เกินเลขนี้",
+	flag = "SpinCash",
+	range = { 0, 50000 },
+	increment = 500,
+	suffix = " เงิน",
+	value = cfg.spinCash,
+	callback = function(v)
+		cfg.spinCash = v
+	end,
+})
+spinTab:CreateToggle({
+	name = "ได้ของแล้วใส่ให้เลย",
+	description = "เปิด = สั่ง Equip ช่องที่หมุนได้ทันที (เปลี่ยน style ที่ใช้ชกจริง) | ปิด = เก็บไว้เฉยๆ ให้กดใส่เอง",
+	flag = "SpinEquip",
+	value = cfg.spinEquip,
+	callback = function(on)
+		cfg.spinEquip = on
+	end,
+})
+spinTab:CreateText({ name = "spinNote", text = "สคริปต์ไม่กดปุ่มใดๆ ในร้าน มันส่งคำสั่งชุดเดียวกับที่ปุ่มส่ง (TrySpin/TryEquipSlot)" })
+
 -- Status --------------------------------------------------------------------
 local statusTab = window:CreateTab({ name = "Status", icon = 85925158736685 })
 
@@ -832,8 +975,9 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 	local b = (_G.__boxer or {})[pl.Name] or {}
 	local q = (_G.__quest or {})[pl.Name] or {}
 	local a = (_G.__antiafk or {})[pl.Name] or {}
+	local sp = (_G.__spin or {})[pl.Name] or {}
 	local nowShown = string.format(
-		"farm %s | boxer %s | แมท %s (%s) | เวลาแมทนี้ %s | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nสวนหลังหลบ %s (ลอง/รอด) ยิงสวน %s ลูก | ตัดเพราะเขาถอย %s | หลอกหลังหมัดเปิด %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s",
+		"farm %s | boxer %s | แมท %s (%s) | เวลาแมทนี้ %s | สไตล์ %s %s/s vs %s %s/s\nหมัด %s หลบ %s perfect %s การ์ด %s สวน %s หลอก %s อันติ %s รางวัล %s\nสวนหลังหลบ %s (ลอง/รอด) ยิงสวน %s ลูก | ตัดเพราะเขาถอย %s | หลอกหลังหมัดเปิด %s\nquest %s | รับแล้ว %s | เงิน %s\nanti-afk %s | ขยับ %s | เข้าจริง %s | idle %s\nspin %s | หมุน %s ครั้ง | ได้ %s | ล่าสุด %s (%s) | %s",
 		if cfg.farmOn then "ON" else "OFF",
 		short(b.ver or "ไม่รัน"),
 		short(b.phase or "-"),
@@ -863,7 +1007,13 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 		short(a.status or "ไม่รัน"),
 		tostring(a.pokes or 0),
 		tostring(a.arrivals or 0),
-		tostring(a.idled or 0)
+		tostring(a.idled or 0),
+		short(sp.ver or "ไม่รัน"),
+		tostring(sp.spins or 0),
+		tostring(sp.hits or 0),
+		short(sp.last or "-"),
+		short(sp.lastRarity or "-"),
+		short(sp.status or "-")
 	)
 	-- เก็บค่าที่ Set ไปล่าสุดเทียบก่อน (สถานะเฝือ = ตัวเลขบนจอหยุดเดิน จึงต้องเทียบทุกจุด)
 	if nowShown ~= nowLastShown then
@@ -875,6 +1025,7 @@ while STATE.alive() and _G.__farmUiGen == myUiGen do
 		{ "boxer", b, { "phase", "status", "score", "style", "myRate", "oppStyle", "oppRate", "thrown", "landed", "pw", "easeSec", "closeSec", "punches", "dashes", "pdodges", "blocks", "counters", "ults", "rewards", "done", "missed", "hops", "prize", "opp", "stall", "pd", "pdFire", "cut", "fop" } },
 		{ "quest", q, { "phase", "status", "claims", "cash" } },
 		{ "afk", a, { "phase", "status", "pokes", "arrivals", "idled" } },
+		{ "spin", sp, { "status", "spins", "hits", "last", "lastRarity" } },
 	}) do
 		table.insert(lines, statusLine(src[1], src[2], src[3]))
 		for _, line in ipairs(tail(src[2].log or {})) do

@@ -16,7 +16,7 @@ local PLACE = 13621938427
 local DIR = "garnfarm/"
 local REPO = "Garnt024020806/FARM_UBG"
 local WEB = "https://raw.githubusercontent.com/" .. REPO .. "/main/"
-local FILES = { "anti_afk.luau", "quest_autoclaim.luau", "farm_ui.luau", "boxer_auto.luau" }
+local FILES = { "anti_afk.luau", "quest_autoclaim.luau", "farm_ui.luau", "boxer_auto.luau", "style_spin.luau" }
 
 local G = getgenv()
 
@@ -25,7 +25,7 @@ if game.PlaceId ~= PLACE then
 	return
 end
 
--- script ทั้ง 4 ใช้ STATE.connect / STATE.onCleanup / STATE.alive() (ตัวจัดการที่ Real ใส่ให้ตอน live-reload)
+-- script ทั้ง 5 ใช้ STATE.connect / STATE.onCleanup / STATE.alive() (ตัวจัดการที่ Real ใส่ให้ตอน live-reload)
 -- ตอนบูตจาก autoexec อาจไม่มีตัวนั้น เลยใส่ตัวสำรองไว้ ไม่มีการ reload ทับในโหมดนี้ cleanup เลยไม่จำเป็น
 if type(G.STATE) ~= "table" then
 	G.STATE = {

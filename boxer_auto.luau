@@ -98,7 +98,9 @@ end
 -- ถ้าจะจับคู่ชกกับบัญชีตัวเอง 2 เครื่อง ให้เลือกชื่อผู้ชนะในเมนู (สวิตช์ "หาแมทในเซิร์ฟ" ต้องปิดด้วย)
 local WINNER_NAME = "none"
 local RING_ID = 1
-local PUNCH_RANGE = 6.5
+-- 5.0 = ค่าเดียวกับ DEFAULTS ของเมนู (histogram: 3.5-4.5 หมัดลง 62%, เกิน 5.0 ลง 0-25%)
+-- ค่าเดิม 6.5 ทำให้จอนอกเมนูต่อยอากาศ แล้วติด endlag
+local PUNCH_RANGE = 5.0
 local WALK_RANGE = 6.0
 local WALK_MARGIN = 0.4 -- v1.49: จุดหยุดเดินต้องล้ำขอบที่หมัดลงจริง ไม่งั้นช่วงกลาง = ไม่เดินก็ไม่ชก
 local LOSER_KD = 1
@@ -1014,7 +1016,7 @@ local function settings()
 		ringNearest = farm.ringNearest == true,
 		hop = farm.hopOn ~= false,
 		hopAfter = math.max(1, math.floor(tonumber(farm.hopAfter) or HOP_AFTER)),
-		retreat = farm.retreatOn == true,
+		retreat = farm.retreatOn ~= false,
 		rate = tonumber(farm.punchRate) or HUMAN_RATE,
 		range = tonumber(farm.punchRange) or PUNCH_RANGE,
 		gap = tonumber(farm.fireGap) or FIRE_GAP,
@@ -1787,8 +1789,8 @@ local function runMatch(s)
 					pDist, pClock = dist, now
 					-- เกต "ตีไม่ถึงแน่ๆ": ระยะตอนนี้ + ระยะที่เขาจะถอยต่อระหว่างหมัดเดินทาง ยังไกลกว่าขอบที่เกมรับได้
 					-- ข้ามตอนเขา stun เพราะตอนนั้นเขาถอยเองไม่ได้ (ระยะที่เปลี่ยน = knockback ไม่ใช่การหนี)
-					-- v1.49 (reachGateOn): lag = เวลาตั้งแต่ตัดสินใจจนหมัดลงจริง วัดจาก probe ได้เฉลี่ย 0.35 วิ
-					-- (max 0.72) ค่าเดิม 0.15 ต่ำกว่าจริง 2.3 เท่า ตอนเขาถอยจึงคำนวณสั้นไป = ต่อยอากาศแล้วติด endlag
+					-- v1.49 (reachGateOn): lag = เวลาตั้งแต่ตัดสินใจจนหมัดลงจริง วัดจาก probe ที่ rng 5.0 ได้เฉลี่ย 0.42 วิ
+					-- (n=40, max 0.93) ค่าเดิม 0.15 ต่ำกว่าจริงราว 3 เท่า ตอนเขาถอยจึงคำนวณสั้นไป = ต่อยอากาศแล้วติด endlag
 					local lag = if s.reachGateOn then math.max(REACH_LAG, loopDt * 2) else FLY_TIME
 					local cut = (not oppStunned) and vRad > 0 and (dist + vRad * lag) > s.range
 					-- เกมไม่รับ dash ตอนกำลังชกหรือกำลัง stun และ dash กินพลังราว 19 เลยเว้นระยะไว้

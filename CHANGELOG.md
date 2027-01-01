@@ -4,6 +4,60 @@
 `farm_boot.luau` มีเลขแยก (`BOOT_VER`) เพราะมันเป็นคนดึงไฟล์อื่นมา
 
 ## 2027-01-01
+- `boxer_auto.luau` v1.50 — **gate ความพร้อมตอนสตาร์ท + `BOOT-FAIL` ลงไฟล์ stats**
+  - แก้สาเหตุที่ boxer ไม่กลับมาหลัง rejoin: autoexec ยิงไฟล์ตอน place ยังโหลดไม่เสร็จ ของเดิม
+    `WaitForChild` แบบไม่จำกัดแล้ว `require` / `pm:GetControls()` ทันที → index nil ตายก่อนบรรทัด BOOT
+    และ error อยู่แค่ใน console (boot เก็บไว้ตรงนั้น) มองจากดิสก์ไม่เห็นว่าตายทำไม
+  - ใหม่ (`boxer_auto.luau:260-345`): รอ `game:IsLoaded()` → `waitChild` มีกรอบเวลา (MobileEvents 120วิ,
+    TryPunch/TryDash/SetBlock 60วิ) → `retry` ให้ `require(CounterWindow)` 20x2วิ, `require(PlayerModule)`
+    และ `GetControls()` 60x1วิ → ไม่ผ่านเขียน `BOOT-FAIL <สาเหตุ> job=<id>` ลง `garnfarm/stats_<ชื่อ>.txt`
+    แล้ว return ชัด ๆ ไม่เงียบ
+  - ตัวตรวจ: `luau-lsp analyze` diagnostics 18 → 17 (สองรายการในโค้ดใหม่คือ `Unknown require` ของ module
+    ในเกม ซึ่งเป็นแบบเดียวกับโค้ดเดิม ไม่ใช่ของใหม่) deploy ลง `workspace/garnfarm/boxer_auto.luau` แล้ว (md5 ตรงกัน)
+  - **ยัง UNVERIFIED**: ต้องเห็นแถว `BOOT ver=v1.50` หลัง rejoin ครั้งถัดไป (หรือ `BOOT-FAIL` พร้อมเหตุผล)
+    ไฟล์มีผลตอน place โหลดใหม่เท่านั้น ไม่ได้ execute จอไหนเลย
+  - ผลข้างเคียง: แถว MATCH จากนี้เป็น `v1.50` → `analysis/p3.awk` (กรอง `v1.49`) จะนับไม่ได้อีก
+    และ `tests/p3b_supervisor.luau` จะขึ้น WARN ver ไม่ตรง — เฟส 3 จบแล้วจึงไม่มีผลกับงานที่เหลือ
+- **anti_afk: "จิ้มตอนจอไม่โฟกัส" ทดสอบแล้วตาย — อย่าเสียเวลาลอง `PostMessage` อีก**
+  - เครื่องมือฝั่งเครื่อง (scratch/bg_poke.ps1) ยิง `WM_MOUSEMOVE` แบบ `PostMessage` เข้าหน้าต่าง Roblox
+    ของ PID ที่ระบุเท่านั้น (พบหน้าต่าง class `WINDOWSCLIENT` ขนาด 1920x1009, `focus_changed=False` = ไม่ขโมยโฟกัสจริง)
+  - A/B 18:39-18:43: จอ IOS (pid 30972) ถูกยิงทุก 2 วิ เทียบกับ BURNING/dog ที่ไม่ยิง → **ตัวนับ `idled` ใน
+    heartbeat เด้งพร้อมกันทุกจอ** (IOS 8→9→10 วินาทีเดียวกับ BURNING 8→9→10) = Roblox ไม่นับ mouse move
+    ที่โพสต์เข้า queue เป็น user input (client อ่านเมาส์ผ่าน raw input)
+  - ทางใน Luau ตายหมดอยู่แล้ว: Real ไม่มี FFI, ไม่มีฟังก์ชัน focus/หน้าต่าง, dump API ไม่มี `InputCapture`
+    (มีแต่ `TextBox:CaptureFocus(self): nil` รุ่นเก่า), doc ของ Real เองเขียนว่า "input functions return
+    without sending input unless the Roblox window is focused" และ `VirtualUser` เคยวัดแล้วว่าไม่ส่งถึงเกม
+  - เหลือทางเดียวที่มีหลักฐานว่าได้ผล = **จอต้องได้โฟกัส** (วัดแล้ว: จอ active 18 nudges = 18 input arrivals,
+    จอ inactive 6 nudges = 0) → ถ้าจะกันหลุดครบทุกจอต้องสลับโฟกัสให้ทีละจอเป็นช่วง ๆ ซึ่งขัดจังหวะคนใช้เครื่อง
+- **boxer_auto ไม่กลับมาหลัง rejoin (พิสูจน์แล้ว 4 ครั้ง) และ `queue_on_teleport` มีอยู่ใน Real 3.5.3**
+  - 18:32:47 ทั้ง 3 จอ rejoin พร้อมกัน (Real แจ้ง generation เพิ่ม + "getgenv value ที่ติดตั้งไว้หายหมด")
+    `farm_boot` รันใหม่ ดึง `anti_afk` กลับ (heartbeat เริ่มนับ 0) + เมนู (`cfg.txt` เขียน 18:32:41)
+    แต่ **ไม่มีแถว BOOT ของ boxer ทั้ง 3 จอ** และ stats หยุดเขียนตั้งแต่ ~18:32 เช่นกัน
+    ก่อนหน้า จอ dog ก็เป็นแบบเดียวกันหลัง HOP 17:39:32 (job ใหม่ `ecfc5317`, anti_afk มา, boxer ไม่มา)
+  - จุดตายเป็นก่อนถึงบรรทัด BOOT: `ReplicatedStorage:WaitForChild("MobileEvents")` (boxer_auto.luau:261-265)
+    หรือ `require(PlayerScripts.PlayerModule)` (boxer_auto.luau:270) — error ของไฟล์นี้ boot เก็บไว้แค่ console
+    ไม่ลงไฟล์ stats จึงมองไม่เห็นจากดิสก์ ต้องใส่ `BOOT-FAIL` ลงไฟล์ด้วย
+  - `queue_on_teleport` / `queueontp` / `clear_teleport_queue` **อยู่ใน dump API ของ Real 3.5.3**
+    (ของที่เคยจดว่า "หาย ไม่มี recipe" = มีอยู่) ยังไม่ได้ทดสอบ
+- **เฟส 3 A/B ของ `reachGateOn` จบก่อนกำหนด (17:33-17:39) — ได้คำตอบแค่ "เกตทำงานจริง" ยังไม่ได้คำตอบ "ช่วยไหม"**
+  - แถวที่ใช้ได้ 17 = gate0 9 / gate1 8 (ทุกแถว rng=5.0 ไม่มี mx/p1/dp ปน, `analysis/p3.awk` ข้าม 0 แถว)
+    gate0 win 22.2% [6.3-54.7] cut 56.7 | gate1 win 0.0% [0.0-32.4] cut 109.8 → **z = -1.42 ยังแยกกันไม่ออก**
+  - หลักฐานว่าเกตไม่ได้โดนปิดเงียบ: `cut` ต่อแมทโตขึ้น ~2 เท่าเฉพาะเซลล์ gate1 (เกณฑ์ในหัวไฟล์ p3.awk)
+    แต่ direction ของผลตอนนี้ตรงข้ามกับที่ตั้งไว้ และ n=8/9 น้อยเกินจะสรุป
+  - **ข้อบกพร่องที่เพิ่งพิสูจน์ได้ (loop ชกไม่มีเพดานเวลา)**: `boxer_auto.luau:1407`
+    `while alive() and farm.farmOn ~= false` ออกได้ทางเดียวคือคู่ชกหาย (`not ohrp or not crs`) = `match-ended`
+    ไม่มีนาฬิกาจริงเป็นตัวตัด → 3 จอเข้าสถานะ `boxing` พร้อมราว 17:33-17:34 แล้วไม่จบ 40+ นาที
+    ไม่มีแถว MATCH ใหม่ และ **ไม่ขึ้น HOP ด้วย** เพราะเงื่อนไข hop ต้องการ `status == "no-match"|"no-pad"`
+    สัญญาที่ต้องเติม: deadline รายแมท (เช่น > 3x ค่าเฉลี่ย dur = ปล่อยแมท นับเป็น no-crate แล้วไปต่อ)
+  - **ข้อบกพร่องที่เพิ่งพิสูจน์ได้ (hop แล้วฟาร์มไม่กลับ)**: จอ dog `HOP hops=1` 17:39:32 → job ใหม่ `ecfc5317`
+    `anti_afk` กลับมาทำงานเอง (heartbeat `alive` เริ่มนับใหม่ = autoexec ทำงานหลัง teleport)
+    แต่ `boxer_auto` ไม่มีแถว BOOT ใหม่ใน `stats_dog498765320.txt` เลย = ไม่รีโหลดเอง
+    นี่คือช่องว่าง `queue_on_teleport` ที่ CHANGELOG เคยระบุเป็น "ของหาย ไม่มี recipe" → **ตอนนี้มีหลักฐานจริงแล้วว่าเจ็บ**
+    (บรรทัด `boxer_auto.luau:2284` ที่เขียนว่า "ทดสอบจริงรอบนี้: บังคับ teleport จอ dog แล้วฟาร์มกลับไปชกต่อเอง"
+    จึงใช้ไม่ได้กับ build นี้ — ต้องทดสอบใหม่ก่อนเชื่อ)
+  - อุบัติเหตุที่ต้องบันทึก: เรียก `eval` หลัง `set-active-client(30276)` แต่โค้ดไปรันใน client **19664 (ViralXkid,
+    placeId 7449423635)** ซึ่งเป็นจอนอกแมพ UBG ที่ห้ามแตะ อ่านอย่างเดียวไม่มีการเขียน property/fire remote ใด ๆ
+    และหยุดทันทีที่เห็นผล — แปลว่า `set-active-client` ของ build นี้เชื่อไม่ได้กับ route ที่ต้องมี side effect
 - `garn_ui.luau` v1.0 (ไฟล์ใหม่) — เมนูตั้งค่าตัวใหม่ ธีมแดงเข้ม `#2b0307` ขอบมน **ยังไม่แทน `farm_ui.luau`**
   - ครบทุกคีย์ของ `_G.__farm` (51/51 จาก `DEFAULTS`) + อีก 3 ตัวของ `questSkip` และสร้าง `cfg.spinTable`
     แบบเดียวกับตัวเก่า จึงใช้กับ `boxer_auto.luau`, `style_spin.luau`, `quest_autoclaim.luau` ได้ทันที
@@ -79,6 +133,135 @@
     `PUNCH_RANGE` 6.5 → **5.0** และ `retreatOn` `== true` (ปิด) → **`~= false` (เปิด)**
     ของเดิมจอนอกเมนูได้ระยะชกที่ histogram บอกว่าต่อยอากาศ 0-25% ทั้งที่เมนูตั้ง 5.0
   - **ยัง UNVERIFIED เหมือนเดิม**: เกต `reachGateOn` ยังไม่เคยถูก execute ในเกมจริง (เฟส 3 ยังไม่เริ่ม)
+- **`garn_ui.luau` (เมนูใหม่) ลงจอจริงแล้ว — โหลด/ธีม/ค่าผ่าน ส่วน "แตะแล้วพิมพ์" ยังพิสูจน์ด้วยคลิกจริงไม่ได้**
+  - จอที่ทดสอบคือ 3 จอที่เปิดสลับ id ใหม่: KAT_498765320 (pid 74788), lion007991 (75808),
+    DARK_TOILET498765320 (76436) — ทุกจอ `placeId 13621938427` และ **ไม่มี `stats_*`/`heartbeat_*`
+    ของ 3 ชื่อนี้เลย** = autoexec ไม่ได้บูตฟาร์มให้จอใหม่ สิ่งที่เห็นบนจอจึงเป็น `garn_ui` ล้วน ๆ
+  - deploy: `workspace/garnfarm/garn_ui.luau` md5 `f8728d114f0f163466b67934f0db62cc` = ไฟล์ใน repo,
+    เข้าทาง `live-reload` label `garnfarm/garn_ui.luau` (ยืนยัน identity จอก่อนทุกครั้งที่ eval)
+  - ผ่าน: console ว่าง 0 บรรทัดบน 2 จอ, `_G.__farmUI` มี `Flags/Get/Set/Notify/Unload`, `_G.__farm`
+    53 คีย์ถูกชนิด, `_G.__farmUiGen` 1→2, reload ซ้ำเหลือ ScreenGui เดียว (ไม่ซ้อนกัน), `Flags` 54 ตัว
+  - ผ่าน (logic ผ่าน API ของเมนูเอง): `Set('UltHp',120)`→90, `(-5)`→5, `(47.4)`→45 (step 5) และ
+    visual ขยับตามจริง (pill "90 %", fill 500/500 px), `Notify` ขึ้น toast ข้อความตรง,
+    dropdown เปลี่ยนป้ายตาม `Set` (Legendary→Mythic→Legendary), ค่าที่ไม่มีในรายการถูกปฏิเสธ
+    (`Set('SpinMode','nonsense')` ไม่เข้า), `cfg.txt` ถูกเขียนจริง 19:22:16 แล้วกลับมาตรงกับ
+    snapshot ก่อนทดสอบแบบ byte-identical
+  - ผ่าน (ภาพ + input จริงของคน): ธีม `#2b0307` มุมโค้ง 4 แท็บ สวิตช์ slider dropdown ครบ;
+    แท็บเปลี่ยนจริงจากเมาส์คนใช้เครื่อง (จอ KAT ฟาร์ม→หมุน style) และ dropdown แท็บหมุน style
+    แสดงของจริง ("Slugger Style | Legendary (0.29%)")
+  - **ยังวัดไม่ได้ = แตะปุ่ม/แตะตัวเลขแล้วพิมพ์**: `VirtualUser` ของ client นี้เหลือแค่
+    `ClickButton1/ClickButton2/MoveMouse` (ไม่มี `TypeAsString`/`KeyPress`) และเรียกแล้ว **ไม่มี input
+    event เข้าเกมเลย** (job ที่ดัก `UIS.InputBegan` ได้ 0 event), `firesignal` ของ Real เป็น no-op,
+    ส่วน input จาก OS: Roblox เลื่อน cursor ภายในจาก raw input เท่านั้น — `SetCursorPos` แล้ว click
+    จึงตกที่ตำแหน่งเก่า (วัดได้: ยิงไปที่ 767,301 แต่เกมเห็น 1057,931) และ cursor บนเครื่องก็ถูกมือ
+    คนขยับระหว่างทดสอบ จึงเลิกเส้นทางนี้แทนที่จะชนเมาส์ของคนใช้เครื่อง
+  - หมายเหตุ: `scratch/click_at.ps1` รอบแรกกด Alt หนึ่งครั้งเพื่อปลด foreground lock ของ Windows
+    ซึ่ง Alt หลุดเข้าหน้าต่างที่ถือโฟกัสอยู่ตอนนั้น (ครั้งหนึ่งคือ pid 19664 = จอนอกแมพ UBG) —
+    เป็นปุ่ม modifier ล้วน ไม่ได้ eval/inject อะไรใส่จอนั้น และรอบถัดมาแก้ให้ลอง `SetForegroundWindow`
+    ก่อนแล้วค่อย fallback
+  - ยังไม่ได้ทำ (รอตัดสินใจ): ใส่ `garn_ui.luau` ลง `FILES` ของ `farm_boot.luau` และย้าย Status/Bag/HUD/spin
+    ออกจาก `farm_ui.luau`
+- **`garn_ui.luau` v2.0 — เขียนใหม่บน WindUI ตามหน้าตัวอย่างที่ผู้ใช้ส่งมา (ยังไม่แทน `farm_ui.luau`)**
+  - ผู้ใช้เลือกเองจาก 3 คำถาม: เปลี่ยนไปใช้ WindUI / หน้าย่อย + ปุ่มย้อนกลับตามรูป / แดงเข้มตามรูป
+  - vendored `FARM_UBG/windui.lua` = WindUI v1.6.65 (274,078 bytes, md5 `22974844ce2f1aa93d92a5568f28536e`)
+    วางที่ `workspace/garnfarm/windui.lua` ด้วย; สคริปต์อ่านไฟล์ในเครื่องก่อน ถ้าไม่มีค่อย `game:HttpGet` จาก GitHub
+    และ **โหลด library ไม่สำเร็จ = return ทันที ไม่แตะค่าใด ๆ** เมนูเก่าจึงยังทำงานต่อได้
+  - contract เดิมครบ: `_G.__farm` 53 คีย์, `cfg.txt`, `_G.__farmUiGen`, handle `Get/Set/Notify/Unload/.Flags` (54 flags)
+    เพิ่มแค่ `handle.Window` + `handle.Tabs` เพราะ client นี้จำลองคลิกไม่ได้ (หัวข้อ v1.0 ด้านบน) ตอนเทสจึงสลับหน้าผ่านโค้ด
+  - หน้าตา: `SideBarWidth = 0` ซ่อนแถบแท็บซ้ายจริง → หน้าแรกเป็นการ์ด 4 หมวดพร้อมไอคอน `chevron-right`,
+    ทุกหมวดมีปุ่ม `arrow-left` + "ย้อนกลับ" (ต้องใส่ `Justify = "Left"` ด้วย เพราะค่า default "Between"
+    จับไอคอนไป anchored ขวาเสมอ ดู `windui.lua:6476-6478`) แล้วตามด้วยชื่อหมวด + คำอธิบาย, ธีมดำเกือบสนิท + แดงเข้ม
+    และไล้แดงด้านล่างที่ `UpdateTheme` ติด UIGradient ให้เอง
+  - **WindUI ดึง icon pack เพิ่มอีก 2 ครั้งผ่าน HTTP** ตอนโหลด (`Footagesus/Icons/main/Main-v2.lua` →
+    `lucide/dist/Icons.lua`) เน็ตดับคือ library พังทั้งตัว และไฟล์ icon ไม่ได้ vendored ไว้; เส้นทาง
+    `ReplicatedStorage:WaitForChild("GetIcons"):InvokeServer()` ในไฟล์ไม่ถูกใช้ (exec มี `writefile` จึงไป分支 HTTP)
+    และยืนยันด้วย eval ว่า UBG ไม่มี remote ชื่อนี้
+  - เทสจริงบนจอ lion007991 (pid 75808, placeId 13621938427, job `29713ba7`): `live-reload` 5 รอบ (gen 9→13)
+    ทุกรอบ applied ไม่มี compile error, console 0 บรรทัด, `Flags` 54, `_G.__farm` 53 คีย์ + spinTable,
+    `Get('FarmOn')` → `Set(false)` → `cfg.txt farmOn=false` → คืนค่าเดิม, `UltHp 120→90`, Notify ผ่าน
+  - ผ่าน (ภาพ, screenshot pid 75808): ครบ 5 หน้า = หน้าแรก / ฟาร์ม / เควสต์ / กันหลุด / หมุน style —
+    toggle สีแดงตอนเปิด, slider พร้อมช่องเลข, dropdown 3 ตัว (หยุดเมื่อ / style เป้าหมาย / ระดับที่ต้องการ)
+    แสดงค่าจริงจาก cfg.txt, section พับ-ขยาย, ข้อความไทยไม่ถูกตัด ไม่ทับกัน, sidebar หายจริง, ไล้แดงล่างจอ
+  - **ยัง UNVERIFIED = ทุกอย่างที่ต้องคลิกจริง**: เปิด dropdown ด้วยเมาส์, พิมพ์เลขในช่องของ slider,
+    กดหัวข้อ section เพื่อพับ, ลากย้ายหน้าต่าง และ handler ของปุ่มย้อนกลับ (รันโค้ดเดียวกันผ่าน
+    `Window:SelectTab` แล้ว แต่ยังไม่มีคนกด) เหตุผลเดิม: `VirtualUser` ไม่ส่ง input เข้าเกม, `firesignal` เป็น no-op,
+    cursor ภายในของ Roblox มาจาก raw input เท่านั้น
+  - ผลข้างเคียงก่อนเปิดหลายจอพร้อมกัน: `garnfarm/cfg.txt` เป็นไฟล์เดียวที่ทุกจอร่วมกันเขียน (`farm_ui.luau` ก็เหมือนกันอยู่แล้ว)
+    เปิดเมนูหลายจอพร้อมกันค่าจะทับกันทุก ~2 วิ — ตอนนี้ KAT_498765320 (74788) กับ DARK_TOILET498765320 (76436)
+    ยังรัน v1 อยู่ เพราะยังไม่ได้ reload ซ้ำ
+  - `luau-lsp` หายจากเครื่องหลังเครื่องรีเซ็ต จึงไม่มี static analyze อีก ใช้การ compile จริงผ่าน `live-reload` แทน
+    (compile error จะเด้งกลับมาในผลของ tool ทันที)
+  - deploy ล่าสุด md5 `bcea059e3e86c13984ff31f70168c725` (repo = `workspace/garnfarm/garn_ui.luau`)
+    และ `cfg.txt` ปิดงานด้วย md5 `17559949e67b37cd07c8f70d8d5b8921` ตรงกับ snapshot ก่อนเทสแบบ byte-identical
+- `boxer_auto.luau` v1.51 — **สวิตช์ `chainOn` (ปิดเป็นค่าเริ่มต้น) ย่อเวลารอลูกถัดทันทีที่หมัดลง + คอลัมน์ `nr`/`stl`**
+  - ที่มา: probe วัดว่าสั่งชกแล้วหมัดลงจริงช้าเฉลี่ย 0.42 วิ (มากสุด 0.93) แต่โค้ดเดิมตั้งเวลารอลูกถัด (`nextGap`)
+    ตั้งแต่ตอนยิงลูกก่อนหน้า = กว่าจะรู้ว่าหมัดลง ก็เลยไปหนึ่งลูก
+  - `chainOn` เปิดแล้ว: ทันทีที่ `Landed` ขยับ จะย่อ `nextGap` เหลือไม่เกิน `min(s.gap, WIN_GAP)` (ย่ออย่างเดียว ไม่ยืด)
+    ถ้าลูกที่เพิ่งยิงเป็นหมัดหนัก กันเวลาไว้อย่างน้อย `HEAVY_HOLD * 2` ไม่งั้นเกมตัดเป็นหมัดเบา
+    ปิดอยู่ = โค้ดเดิมทุกบรรทัด (ทั้งบล็อกอยู่ใน `if s.chainOn`) มีผลตั้งแต่แมทถัดไป
+  - ตัววัดใหม่ท้ายแถว MATCH (ต่อท้ายคอลัมน์เดิม ไม่สลับลำดับ): `nr <miss>/<fires>` = กดชกแล้วเกมไม่รับ /
+    กดทั้งหมด, `stl <key><pct>...` = เปอร์เซ็นต์เวลาทั้งแมทที่ไม่ได้ชก แยกสาเหตุ (ไม่รีเซ็ตทุก 8 วิเหมือน `STALL`)
+  - บิต `chn` ใน `cfg=` ของแถว MATCH + toggle `ต่อยต่อทันทีหลังหมัดลง` (flag `ChainOn`) ทั้ง `farm_ui.luau` และ `garn_ui.luau`
+  - ตัวเลขที่จุดประกายงานนี้ (17 แมท v1.49): สคริปต์สั่ง `tryPunch:Fire` 4,222 ครั้ง แต่เกมบันทึก `Thrown` แค่ 1,901 = 2.22 เท่า,
+    L/T = 45.0%, ความถี่ 0.51 หมัด/วิ เทียบคนเล่นจริง 0.67-0.69
+  - **แก้คำตีความเดิมที่ผิด**: ตอนแรกเรียกส่วนต่างนั้นว่า "กดไม่ติด 55%" แต่ `nr` ที่วัดจริงบนจอ lion007991 (v1.51, 20:33)
+    คือ `5/266`, `2/174`, `5/200` = มีแค่ 1-2% ที่กดแล้วเกมไม่ยืนยันแบบ timeout (ทางที่ `nr` นับ) fire ที่หายไปจึงหายไป
+    อีกทาง คือตอน `pending` ถูกเคลี่ยร์ด้วย `myT > pending.t or occ.Punching.Value` (`boxer_auto.luau:1500`)
+    = ยิงตอนที่เกมล็อกว่ากำลังชกอยู่ ซึ่งตัวนับนี้ไม่นับ — ถ้าจะวัดก้อนนี้จริงต้องแยกตัวนับเพิ่มรอบหน้า
+  - `stl` วัดจริง 3 แมทเดียวกัน: `far 27-34`, `busy 22-27`, `gap 6-14`, ที่เหลือ `rest/turtle/stam/guard/punch/short`
+    รวมได้ 99% ต่อแถว → **คอขวดจริงคือ `far` (ไกลเกินระยะ) กับ `busy` (เกมล็อก) ไม่ใช่ `gap`** และ `chainOn` เจาะได้แค่ก้อน
+    `gap` 6-14% เท่านั้น ถ้าจะเอาความถี่หมัดจริงต้องมอง `far`/`busy` เป็นเป้าถัดไป
+  - ผ่าน (deploy + static, จอ lion007991 / pid 75808 เท่านั้น): md5 repo = `workspace/garnfarm/` ครบ 3 ไฟล์,
+    `_G.__boxer['lion007991'].ver == "v1.51"`, console 0 บรรทัด, `_G.__farmUI.Flags.ChainOn` มีจริงและค่า `false`,
+    flip เปิด → `cfg.txt` มี `chainOn=true` (ต่างกับ snapshot บรรทัดเดียว) → ปิดคืนแล้ว md5 กลับเป็น
+    `df237b3b268f9eb25396841a0c3f09f3` ตรงกับ snapshot, แถว MATCH มี `chn0` + `nr` + `stl` จริง 3 แถว,
+    `farm_ui.luau` ตรวจ static ผ่าน (จอที่รันอยู่ใช้ `garn_ui` จึงยังไม่ได้เห็น toggle ของ `farm_ui` บนจอ)
+  - **ยัง UNVERIFIED**:
+    1. A/B ของ `chainOn` — มีแถว `chn0` 3 แถว `chn1` 0 แถว (เกณฑ์ ≥5 แมทต่อแขน) ยังสรุปว่าต่อยดีขึ้นไม่ได้
+    2. `BOOT ver=v1.51` หลัง place โหลดใหม่ — แถว BOOT ที่เห็น (20:21:22) เกิดจาก live-reload บน DataModel เดิม
+       (`clientGeneration` ยัง = 1, job เดิม `29713ba7`) ยังต้องจอที่ rejoin จริง
+  - บั๊กที่เจอตอนเทส (ยังไม่แก้ — อยู่นอกขอบเขตงานนี้): `boxer_auto.luau:366` ตั้ง `rec.phase = "boot"` ทุกครั้งที่ไฟล์เริ่มรัน
+    และ `:398` เขียนแถว BOOT เมื่อ `phase == "boot"` → **live-reload ธรรมดาก็เขียนแถว BOOT ได้** แถว BOOT จึงไม่ใช่หลักฐาน
+    ว่า place โหลดใหม่ (คอมเมนต์ในไฟล์เขียนไว้ตรงข้าม) ทางแก้คือเทียบ `game.JobId` / client generation ก่อนเขียน
+- v1.51 เทสต่อ (21:36-22:05, ควบคุม 3 จอ UBG ตามที่ผู้ใช้อนุญาต: lion007991 pid 75808, KAT_498765320 pid 74788,
+  DARK_TOILET498765320 pid 76436 — จอ 19664/ViralXkid ที่ไม่อยู่ในแมพ UBG ไม่ได้แตะ)
+  - **ผ่าน: autoexec ฟื้นทั้ง stack หลัง rejoin จริง** (ปิด UNVERIFIED เรื่อง BOOT หลัง rejoin ที่ค้างมาตั้งแต่ v1.50)
+    บังคับ teleport จอ KAT ตอน 21:59:54 ด้วย job `kat-rejoin-probe` (รอจน `phase ~= "fight"`) → `list-clients`
+    รายงาน `clientGeneration 1 -> 2` + `restartedSinceYourLastCall=true` → **22:00:00 มี `BOOT ver=v1.51` ใน
+    `stats_KAT_498765320.txt` โดยไม่ได้เรียก live-reload/execute อีกเลย** → 22:01 KAT `phase=fight` ชกต่อ
+    หลักฐานว่า fresh VM: `_G.__farmUiGen` กลับเป็น 1, `_G.__farm` มี 54 คีย์, `rec.matches` เริ่มที่ 0
+    สาเหตุที่เมื่อก่อนไม่ฟื้น: `Real/autoexec` ว่างเปล่า (ไม่มี `farm_boot.luau`) ไม่ใช่ code ในตัว script
+  - **แก้ความเข้าใจเดิม: ค่ายังอยู่ข้าม rejoin ได้ผ่านไฟล์ Rayfield ไม่ใช่ `cfg.txt`**
+    `farm_ui.luau` มีแค่ `writefile(CFG_FILE, ...)` (`:168-179`) ไม่มี `readfile` เลย → โหลดใหม่แล้วค่าจาก
+    cfg.txt ไม่ถูกอ่านกลับเข้าเมนู สิ่งที่ restore จริงคือ **`Real/workspace/Rayfield/Configurations/GarnFarm_<ชื่อบัญชี>.rfld`**
+    (JSON ต่อ-account, Rayfield เขียน/อ่านเอง) หลักฐาน: `GarnFarm_KAT_498765320.rfld` mtime **22:00:00** ตรงจังหวะ
+    rejoin และมี `"ChainOn":true` → จอ KAT หลัง rejoin ได้ `chainOn=true` โดยไม่มีใครสั่ง set
+    ผลที่ตามมาที่ต้องจำ: (1) `cfg.txt` มีผลกับจอรันแบบไม่มีเมนูเท่านั้น (lion007991 = `cfgFile=true`)
+    (2) account ที่ .rfld เก่ากว่า v1.51 (BURNING/dog/GARNT_IOS mtime 18:xx ไม่มี key `ChainOn`) จะได้ false
+    (3) `cfg.txt` เป็นไฟล์เดียวที่ทุกจอเขียนทับกันได้ จอที่มีเมนูจะเขียนค่าของตัวเองทับเสมอ
+    (4) หลักฐานย้ำว่าค่ามาจาก .rfld จริง: แมทแรกหลัง rejoin ของ KAT เขียน `gap0.30000000000000004` ใน `cfg=`
+        ทั้งที่ทุกจออื่นเขียน `gap0.3` = number นั้นผ่าน JSON encode/decode ของ .rfld มา (ของเดิม `0.30000000000000007`
+        ในไฟล์ก็มาจากสาเหตุเดียวกัน) → งานหน้าถ้าจะ grep `cfg=` แบบ string match ต้องจัดรูปแบบเลขให้สั้นลงก่อน
+        (`cfgText` ยังต่อ `tostring()` ดิบ ๆ) — จดไว้ยังไม่แก้ เพราะอยู่นอกขอบเขต A/B นี้
+  - **แก้คอมเมนต์ทดสอบที่นำทางผิด** (`farm_ui.luau:181`): Rayfield `Flags` เก็บ *ค่า* ไม่ใช่ element object —
+    `_G.__farmUI.Flags.ChainOn:Set(true)` พัง (`attempt to index boolean with 'Set'`) และ `pairs(ui.Flags)` คืน 0 คีย์
+    (metatable แบบ lazy) สิ่งที่ใช้ได้คือ `_G.__farmUI:Set("ChainOn", true)` / `:Get("ChainOn")`
+  - A/B รอบกลาง (ณ 22:03, chn0 14 แมท / chn1 9 แมท — n ยังไม่ถึงเกณฑ์ คำตีความข้างล่างถูกทับด้วยคำตัดสินถัดไป)
+    `stl gap` 11.9 → 10.7 (chainOn เจาะถูกจุด) แต่ `stl stam` 8.0 → **12.4** และ `rest` 5.2 → 7.1
+    = ต่อยถี่ขึ้นแล้วเสียเวลารอพลังมากขึ้น ผลสุทธิจึงเกือบเสมอ: landed/s 0.226 → 0.231, L/T 43.5 → 43.0,
+    `nr` 1.8% → 1.5% ยัง UNVERIFIED ว่าจะคุ้มเปิดถาวร — เก็บต่อถึง ~15 แมทต่อแขน
+  - **คำตัดสินสุดท้าย (22:12, chn0 14 / chn1 15 แมท รวม 3 จอ): `chainOn` ไม่ช่วยให้ชกดีขึ้น = ปิดเป็นค่าเริ่มต้นต่อ**
+    - เทียบรวม: landed/s 0.226 → 0.225, L/T 43.5% → 43.2%, `nr` 1.8% → 1.6% = เท่าเดิมทุกตัว
+    - **`stl gap` 11.9% → 12.0% ไม่ลดเลย** ตัวเลข "ลดเหลือ 10.7%" ตอน n=4-5 เป็น noise ของตัวอย่างเล็ก
+      (บทเรียน: อย่าอ่านคอลัมน์ stl จากแมทน้อยกว่า 10 แมท)
+    - สิ่งที่ขยับจริงคือ `stam` 8.0 → 10.6 และ `rest` 5.2 → 6.5 = ยิงถี่ขึ้นแล้วหมดเวลาไปกับการรอพลังแทน
+    - เทียบเฉพาะแมท PAID (10 vs 12) ซึ่งรูปเกมเทียบกันได้กว่า: landed/s **0.241 → 0.215**, L/T 45.2% → 41.6%
+      (แขน chn0 มี NO-CRATE 4/14 = 29% ส่วน chn1 2/15 = 15% → พอรวมสองชนิดแมทเข้าด้วยกันแล้วจึงดูเหมือนเสมอ)
+    - คำอธิบายเชิงกล: โคดลดได้แค่ `nextGap` ให้ถึงต่ำสุด `WIN_GAP` = 0.12 วิ (`boxer_auto.luau:1678-1690`)
+      แต่ probe วัดเองว่าหมัดลงจริงช้ากว่าที่ยิง ~0.42 วิ = เวลาที่นับเป็น `gap` ส่วนใหญ่คือ latency ไม่ใช่
+      เวลารอที่ตั้งไว้ → ลด `nextGap` จึงไม่ลด `stl gap` ได้ และ `far` 25% + `busy` 23% คือคอขวดตัวจริงต่อ
+    - สถานะหลังเทส: flip ทั้ง 3 จอกลับ `ChainOn=false` แล้ว (KAT/DARK ผ่าน `ui:Set`, lion ผ่าน `_G.__farm`)
+      และ `cfg.txt` กลับเป็น md5 `df237b3b268f9eb25396841a0c3f09f3` = ตรงกับ snapshot ก่อนเทสแบบ byte-identical
 
 ## 2026-12-31
 - `boxer_auto.luau` v1.46 — **ทำให้ไฟล์ stats เทียบเวอร์ชันได้ + เลิกชกกับบัญชีตัวเอง** (เปิด 5 จอพร้อมกันจริงวันนี้)

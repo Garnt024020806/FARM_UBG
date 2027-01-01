@@ -63,6 +63,7 @@ local DEFAULTS = {
 	pdM1On = false,
 	dashPunishOn = false,
 	reachGateOn = false,
+	chainOn = false,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -177,7 +178,9 @@ task.spawn(function()
 	end
 end)
 
--- ทางลัดสำหรับ script/ทดสอบ: _G.__farmUI:Get("FarmOn") อ่านค่า, _G.__farmUI.Flags.FarmOn:Set(false) สลับสวิตช์
+-- ทางลัดสำหรับ script/ทดสอบ: _G.__farmUI:Get("FarmOn") อ่านค่า, _G.__farmUI:Set("FarmOn", false) สลับสวิตช์
+-- (ห้ามใช้ .Flags.FarmOn:Set(...) — Rayfield เก็บ "ค่า" ไว้ใน Flags ไม่ใช่ element object และตารางนี้ถูก
+-- เติมผ่าน metatable แบบ lazy จึง นับด้วย pairs ไม่ได้เลย เห็นเป็น 0 คีย์เสมอ)
 _G.__farmUI = window
 
 -- Farm ----------------------------------------------------------------------
@@ -580,6 +583,15 @@ farmTab:CreateToggle({
 	value = cfg.reachGateOn,
 	callback = function(on)
 		cfg.reachGateOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ต่อยต่อทันทีหลังหมัดลง",
+	description = "เปิด = พอหมัดก่อนหน้าลงจริง รีบส่งลูกถัดไปทันที ไม่รอจังหวะที่ตั้งไว้ตอนยิงลูกก่อน (เดิมรอช้าไปหนึ่งลูก); ปิด = เหมือนเดิมทุกประการ; มีผลตั้งแต่แมทถัดไป",
+	flag = "ChainOn",
+	value = cfg.chainOn,
+	callback = function(on)
+		cfg.chainOn = on
 	end,
 })
 farmTab:CreateToggle({

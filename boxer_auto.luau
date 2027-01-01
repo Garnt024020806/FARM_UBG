@@ -258,24 +258,98 @@ end
 local PAD_NAME = if isP1 then "Pad1" else "Pad2"
 
 local PathfindingService = game:GetService("PathfindingService")
-local mobile = game:GetService("ReplicatedStorage"):WaitForChild("MobileEvents")
-local tryPunch = mobile:WaitForChild("TryPunch")
+
+-- autoexec ยิงไฟล์นี้ตอน place ยังโหลดไม่เสร็จได้ (ตอนวางลิงก์เองไม่เจอ เพราะเกมโหลดเสร็จไปแล้ว)
+-- ของเดิมรอแบบไม่จำกัดแล้ว require ทันที: ถ้า PlayerModule ยังไม่มี controls จะ index nil แล้วตาย
+-- ก่อนถึงบรรทัด BOOT = มองจากไฟล์ stats ไม่เห็นว่าเกิดอะไรขึ้น (boot เก็บ error ไว้ใน console อย่างเดียว)
+-- v1.50 จึงรอแบบมีกรอบเวลา และเขียน BOOT-FAIL ลงไฟล์เดียวกับแถว MATCH ให้เห็นจากดิสก์
+local function failLine(msg)
+	if type(appendfile) ~= "function" then
+		return
+	end
+	pcall(appendfile, "garnfarm/stats_" .. pl.Name .. ".txt",
+		string.format("%s %-9s %s\n", os.date("%m-%d %H:%M:%S"), "BOOT-FAIL", msg))
+end
+
+local function waitChild(parent, name, limit)
+	local t0 = os.clock()
+	while true do
+		local child = parent and parent:FindFirstChild(name)
+		if child then
+			return child
+		end
+		if os.clock() - t0 > limit then
+			return nil
+		end
+		task.wait(0.5)
+	end
+end
+
+local function retry(times, every, fn)
+	for i = 1, times do
+		local ok, val = pcall(fn)
+		if ok and val ~= nil then
+			return val
+		end
+		if i < times then
+			task.wait(every)
+		end
+	end
+	return nil
+end
+
+pcall(function()
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
+	end
+end)
+
+local rs = game:GetService("ReplicatedStorage")
+local mobile = waitChild(rs, "MobileEvents", 120)
+if not mobile then
+	failLine("no ReplicatedStorage.MobileEvents job=" .. tostring(game.JobId):sub(1, 8))
+	return
+end
+local tryPunch = waitChild(mobile, "TryPunch", 60)
 -- ของ 3 ตัวที่เพิ่มตอนชก (ชื่อ remote อ่านจากโค้ดเกมเอง ไม่ใช่ชื่อที่เดา)
-local tryDash = mobile:WaitForChild("TryDash")
-local setBlockEv = mobile:WaitForChild("SetBlock")
-local CounterWindow = require(game:GetService("ReplicatedStorage").Modules.Combat.CounterWindow)
+local tryDash = waitChild(mobile, "TryDash", 60)
+local setBlockEv = waitChild(mobile, "SetBlock", 60)
+if not (tryPunch and tryDash and setBlockEv) then
+	failLine("MobileEvents has no TryPunch/TryDash/SetBlock")
+	return
+end
+local CounterWindow = retry(20, 2, function()
+	return require(rs.Modules.Combat.CounterWindow)
+end)
+if not CounterWindow then
+	failLine("require Modules.Combat.CounterWindow failed")
+	return
+end
 
 local MOVE = Vector3.zero
 local patched = false
-local pm = require(pl:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"))
-local controls = pm:GetControls()
+local pm = retry(60, 1, function()
+	return require(pl:WaitForChild("PlayerScripts", 5):WaitForChild("PlayerModule", 5))
+end)
+if not pm then
+	failLine("require PlayerScripts.PlayerModule failed")
+	return
+end
+-- GetControls() คืน nil ตอนเกมยังไม่ได้สร้าง controls เจอประจำหลัง rejoin เพราะ autoexec เร็วกว่าโหลด
+local controls = retry(60, 1, function()
+	return pm:GetControls()
+end)
+if not controls then
+	failLine("PlayerModule:GetControls() still nil after 60s")
+	return
+end
 
 local store = _G.__boxer or {}
 _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.49"
+rec.ver = "v1.51"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -1046,6 +1120,8 @@ local function settings()
 		dashPunishOn = farm.dashPunishOn == true,
 		-- v1.49: เกตเช็คระยะก่อนต่อย ใช้ lag ที่วัดจริงแทน 0.15 (ปิดเป็นค่าเริ่มต้น)
 		reachGateOn = farm.reachGateOn == true,
+		-- v1.51: หมัดก่อนลงปุ๊บ ส่งลูกถัดไปทันที ไม่ต้องรอจังหวะที่ตั้งไว้ตอนยิงลูกก่อน (ปิดเป็นค่าเริ่มต้น)
+		chainOn = farm.chainOn == true,
 	}
 end
 
@@ -1067,7 +1143,7 @@ local function cfgText(s)
 		bit("pdH", s.pdHeavyOn), bit("nt", s.noTurtleOn), bit("gb", s.guardBreakOn),
 		"gl" .. tostring(s.guardLights), bit("ub", s.ultBreakOn), bit("adr", s.adrGateOn),
 		bit("gm", s.guardMeterOn), bit("pm", s.pdMeterOn), bit("sm", s.stamMeterOn),
-		bit("mx", s.mixOn), bit("p1", s.pdM1On), bit("dp", s.dashPunishOn), bit("rch", s.reachGateOn),
+		bit("mx", s.mixOn), bit("p1", s.pdM1On), bit("dp", s.dashPunishOn), bit("rch", s.reachGateOn), bit("chn", s.chainOn),
 		bit("solo", s.solo), bit("near", s.ringNearest), bit("hop", s.hop), "ring" .. tostring(s.ring),
 	}, "/")
 end
@@ -1310,6 +1386,9 @@ local function runMatch(s)
 	-- v1.41 ตัวนับของ 3 ฟีเจอร์ใหม่ ต้องอยู่นอก pcall เพื่อให้ snapshot ท้ายแมทอ่านค่าได้
 	local pdHvyN = 0
 	local guardLightsN, wasGuarding, lastShotHeavy, gbN = 0, false, false, 0
+	-- v1.51 ตัววัดใหม่: nrN = กดชกแล้วเกมไม่รับ, nrF = กดทั้งหมด, STALLM = เวลาไม่ได้ชกแยกสาเหตุสะสมทั้งแมท (ไม่รีเซ็ตทุก 8 วิเหมือน STALL)
+	local nrN, nrF = 0, 0
+	local STALLM = { far = 0, short = 0, rest = 0, stam = 0, turtle = 0, threat = 0, guard = 0, busy = 0, gap = 0, punch = 0 }
 	-- v1.43 ตัวนับ tip ใหม่: ult ตอนการ์ดเขาพัง / ค่า adrenaline+หลอด PD ตอนหน้าต่างหลบเปิด (เฉลี่ยท้ายแมท)
 	local ultBreakN = 0
 	local adrSum, adrN = 0, 0
@@ -1423,6 +1502,7 @@ local function runMatch(s)
 						if myT > pending.t or occ.Punching.Value then
 							pending = nil
 						elseif os.clock() - pending.at > 1.5 then
+							nrN = nrN + 1
 							note("throw not registered")
 							pending = nil
 						end
@@ -1545,6 +1625,7 @@ local function runMatch(s)
 					if lastNow then
 						local spent = now - lastNow
 						STALL[stallWhy] = (STALL[stallWhy] or 0) + spent
+						STALLM[stallWhy] = (STALLM[stallWhy] or 0) + spent
 						if easing then
 							phaseTime.ease += spent
 						else
@@ -1594,6 +1675,19 @@ local function runMatch(s)
 						end
 						lastShotG, lastShotP, lastShotS = false, false, false
 						lastShotKind, lastShotPM, lastShotDP = nil, false, false
+						-- v1.51 (chainOn): หมัดเพิ่งลง = ย่อเวลารอลูกถัดทันที ของเดิมรู้ช้าไปหนึ่งลูก (วัดจริง 0.42 วิ)
+						-- ย่ออย่างเดียว (math.min) ไม่ยืดเวลาเดิม ไม่แตะสูตรตั้ง nextGap ตอนยิง และไม่แตะช่วง ease
+						if s.chainOn and (not easing) then
+							local cg = math.min(s.gap, WIN_GAP)
+							-- ลูกที่เพิ่งยิงเป็นหมัดหนัก ต้องเว้นพ้นช่วงกดค้าง ไม่งั้นเกมตัดเป็นหมัดเบา (บั๊ก v1.10/v1.15)
+							if lastShotHeavy then
+								cg = math.max(cg, HEAVY_HOLD * 2)
+							end
+							if s.human then
+								cg = cg * (0.7 + math.random() * 1.1)
+							end
+							nextGap = math.min(nextGap, cg)
+						end
 					end
 					lastLanded = lnd
 					-- v1.35: ตัวนับ T/L/P ต้องสดตอนจบแมท ของเดิมอัปเดตแค่ทุก 8 วินาที หางแมทจึงหายไป
@@ -2137,6 +2231,7 @@ local function runMatch(s)
 								rec.counters = rec.counters + 1
 							end
 							pending = { t = myT, at = now }
+							nrF = nrF + 1
 							-- ตั้งจังหวะลูกถัดไปแบบสุ่ม + พักเป็นชุด คนไม่ชกตรงจังหวะ metronome
 							-- หมัดหนักต้องกดค้าง (releaseAt = now + HEAVY_HOLD) ถ้าลูกถัดไปมาไวกว่านั้น การกดถูกตัดเป็นหมัดเบา
 							-- วัดจริง: ผู้ชนะใช้จังหวะ 0.12 วิ Thrown 194 Landed 152 แต่ PowerLanded แค่ 2 (อีกฝ่าย 43)
@@ -2228,7 +2323,33 @@ local function runMatch(s)
 		-- v1.43 ค่าเฉลี่ยหลอด adrenaline (0-1) กับหลอด PerfectDodgeMeter ตอนหน้าต่างหลบเปิด (คูณ 100 เป็นเปอร์เซ็นต์)
 		local adrAvg = adrN > 0 and math.floor(100 * adrSum / adrN + 0.5) or 0
 		local pdmAvg = pdmN > 0 and math.floor(pdmSum / pdmN + 0.5) or 0
-		local snap = string.format("%s cfg=%s | %ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s og %s opd %s ost %s m1 %s m2 %s fn %s pm %s dp %s",
+		-- v1.51 stl = เปอร์เซ็นต์เวลาทั้งแมทที่ไม่ได้ชก แยกสาเหตุ เรียงมากไปน้อย เอาเฉพาะ >= 1% เช่น gap34.rest22.punch15
+		local stlText = "-"
+		local stlTot = 0
+		for _, v in pairs(STALLM) do
+			stlTot = stlTot + v
+		end
+		if stlTot > 0 then
+			local list = {}
+			for k, v in pairs(STALLM) do
+				local pct = math.floor(100 * v / stlTot + 0.5)
+				if pct >= 1 then
+					list[#list + 1] = { k = k, pct = pct }
+				end
+			end
+			table.sort(list, function(a, b)
+				if a.pct ~= b.pct then
+					return a.pct > b.pct
+				end
+				return a.k < b.k
+			end)
+			local parts = {}
+			for _, it in ipairs(list) do
+				parts[#parts + 1] = it.k .. it.pct
+			end
+			stlText = table.concat(parts, ".")
+		end
+		local snap = string.format("%s cfg=%s | %ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s og %s opd %s ost %s m1 %s m2 %s fn %s pm %s dp %s nr %s stl %s",
 			tostring(rec.ver), cfgTag,
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
@@ -2239,7 +2360,8 @@ local function runMatch(s)
 			string.format("%d/%d/%d", ostMin, ostF, ostL),
 			string.format("%d/%d", m1T, m1L), string.format("%d/%d", m2T, m2L),
 			string.format("%d/%d", fnT, fnL), string.format("%d/%d", pmT, pmL),
-			string.format("%d/%d/%d", dpSeen, dpF, dpL))
+			string.format("%d/%d/%d", dpSeen, dpF, dpL),
+			string.format("%d/%d", nrN, nrF), stlText)
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))

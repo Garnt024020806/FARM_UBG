@@ -132,6 +132,11 @@ local STAM_READY = 85 -- ฟื้นถึงเท่านี้ค่อย�
 local BACK_DIST = 9 -- ถอยให้ห่างขนาดนี้ (เกินระยะหมัดอยู่แล้ว เบาะห่างกัน 25 เวทีกว้าง 30 ไม่หลุดขอบ)
 local WEARY_MIN = 2.5 -- พักอย่างน้อยแค่นี้ ไม่งั้นจะหายไปแวบเดียวไม่เป็นการถอยจริง
 local WEARY_MAX = 8 -- พักนานสุดแค่นี้ กันยืนเฉยทั้งแมทถ้าพลังไม่ฟื้นจริง
+-- v1.52 สวิตช์ wearyNearOn: ย่อทั้งระยะที่ถอยไปหยุดพักและเวลาพักขั้นต่ำ (ปิด = ค่าคงที่ 3 บรรทัดข้างบนเหมือนเดิม)
+-- เพราะคอลัมน์ stl วัดไม่ได้ว่า `far` คือก้อนไหน: `dist > s.range` ถูกเช็คก่อน weary/rest
+-- (boxer_auto.luau:2099) การถอยพักตามเจตนาจึงถูกนับเป็น far ทั้งก้อน
+local WEARY_NEAR_MIN = 1.2 -- พักอย่างน้อยแค่นี้เมื่อเปิด wearyNearOn
+local WEARY_NEAR_STOP = 1.0 -- หยุดถอยที่ s.range + แค่นี้ (แทน BACK_DIST = 9)
 -- วัดจริงจากเซิร์ฟ public (จอ GARNT_IOS ตอนแมทกำลังชก, สุ่มอ่านทุก 0.05 วิ):
 -- หมัด 1 ลูกทำให้พลังตก 8-16, พลังฟื้นกลับเต็ม 100 ภายในราว 1 วิหลังหยุดชก
 local PUNCH_STAM = 10 -- ใช้กะว่าหมัด 1 ลูกกินพลังแค่นี้ เพื่อคำนวณว่าชุดนี้ควรชกกี่หมัด
@@ -349,7 +354,7 @@ _G.__boxer = store
 local rec = store[pl.Name] or {}
 store[pl.Name] = rec
 rec.origGMV = rec.origGMV or controls.GetMoveVector
-rec.ver = "v1.51"
+rec.ver = "v1.52"
 rec.log = {}
 rec.punches = 0
 rec.matches = 0
@@ -1122,6 +1127,8 @@ local function settings()
 		reachGateOn = farm.reachGateOn == true,
 		-- v1.51: หมัดก่อนลงปุ๊บ ส่งลูกถัดไปทันที ไม่ต้องรอจังหวะที่ตั้งไว้ตอนยิงลูกก่อน (ปิดเป็นค่าเริ่มต้น)
 		chainOn = farm.chainOn == true,
+		-- v1.52: ถอยพักสั้นลง + ยืนใกล้ขึ้นตอนพัก (ปิดเป็นค่าเริ่มต้น)
+		wearyNear = farm.wearyNearOn == true,
 	}
 end
 
@@ -1144,6 +1151,7 @@ local function cfgText(s)
 		"gl" .. tostring(s.guardLights), bit("ub", s.ultBreakOn), bit("adr", s.adrGateOn),
 		bit("gm", s.guardMeterOn), bit("pm", s.pdMeterOn), bit("sm", s.stamMeterOn),
 		bit("mx", s.mixOn), bit("p1", s.pdM1On), bit("dp", s.dashPunishOn), bit("rch", s.reachGateOn), bit("chn", s.chainOn),
+		bit("wnr", s.wearyNear),
 		bit("solo", s.solo), bit("near", s.ringNearest), bit("hop", s.hop), "ring" .. tostring(s.ring),
 	}, "/")
 end
@@ -1389,6 +1397,9 @@ local function runMatch(s)
 	-- v1.51 ตัววัดใหม่: nrN = กดชกแล้วเกมไม่รับ, nrF = กดทั้งหมด, STALLM = เวลาไม่ได้ชกแยกสาเหตุสะสมทั้งแมท (ไม่รีเซ็ตทุก 8 วิเหมือน STALL)
 	local nrN, nrF = 0, 0
 	local STALLM = { far = 0, short = 0, rest = 0, stam = 0, turtle = 0, threat = 0, guard = 0, busy = 0, gap = 0, punch = 0 }
+	-- v1.52 FARS = แยกก้อน far ออกเป็น 4 สาเหตุ (นับด้วย STALLM ตัวเดียวกัน จึงรวมได้ == far เสมอ)
+	-- back = เรากำลังถอยพักตามเจตนา, lock = เกมห้ามเดิน (CanWalk/Cutscene), swing = เรายิงค้างอยู่, walk = เดินเข้าแต่ยังไม่ถึง
+	local FARS = { back = 0, lock = 0, swing = 0, walk = 0 }
 	-- v1.43 ตัวนับ tip ใหม่: ult ตอนการ์ดเขาพัง / ค่า adrenaline+หลอด PD ตอนหน้าต่างหลบเปิด (เฉลี่ยท้ายแมท)
 	local ultBreakN = 0
 	local adrSum, adrN = 0, 0
@@ -1573,6 +1584,11 @@ local function runMatch(s)
 								parts[#parts + 1] = string.format("%s %.0f%%", it.k, it.v / tot * 100)
 							end
 							rec.stall = table.concat(parts, " ")
+							-- v1.52 สplit ของ far แบบสด ๆ (ไม่ต้องรอจบแมท) ใช้ยืนยันว่า FARS ถูกบวกจริง
+							local fTot = FARS.back + FARS.lock + FARS.swing + FARS.walk
+							rec.frs = fTot > 0 and string.format("w%.0f s%.0f l%.0f b%.0f",
+								100 * FARS.walk / fTot, 100 * FARS.swing / fTot,
+								100 * FARS.lock / fTot, 100 * FARS.back / fTot) or "-"
 							-- ให้เมนู/Status เห็นกลไกใหม่เป็นตัวเลขสด ไม่ใช่ต้องไปอ่านไฟล์ stats
 							rec.pd = string.format("%d/%d", pdTry, pdOk)
 							rec.pdFire = pdFire
@@ -1626,6 +1642,18 @@ local function runMatch(s)
 						local spent = now - lastNow
 						STALL[stallWhy] = (STALL[stallWhy] or 0) + spent
 						STALLM[stallWhy] = (STALLM[stallWhy] or 0) + spent
+						-- v1.52 แตกก้อน far (stallWhy ของ tick ก่อน = ค่าเดียวกับที่ STALLM เพิ่งบวกไป)
+						if stallWhy == "far" then
+							local fsub = "walk"
+							if weary then
+								fsub = "back"
+							elseif (not cd.CanWalk.Value) or cd.Cutscene.Value then
+								fsub = "lock"
+							elseif occ.Punching.Value then
+								fsub = "swing"
+							end
+							FARS[fsub] = FARS[fsub] + spent
+						end
 						if easing then
 							phaseTime.ease += spent
 						else
@@ -1719,10 +1747,13 @@ local function runMatch(s)
 					-- เดินเข้าเดินออกแบบคนชกจริง: รัวหมัดจนพลังเราเกือบหมดแล้วถอยให้พ้นระยะ
 					-- เกมเริ่มฟื้นพลังตอนหยุดชก (หมัดที่โดนบล็อกยังรีเซ็ตการฟื้น) ฟื้นพอแล้วค่อยเดินกลับ
 					-- โหมดนัวข้ามไป เพราะเป้าหมายโหมดนั้นคือปิดแมทให้ไวที่สุด
+					-- v1.52 wMin/backStop = เกณฑ์พักของจริงในแมทนี้ ปิดสวิตช์ = ค่าคงที่เดิมเป๊ะ
+					local wMin = if s.wearyNear then WEARY_NEAR_MIN else WEARY_MIN
+					local backStop = if s.wearyNear then s.range + WEARY_NEAR_STOP else BACK_DIST
 					if s.retreat and (not rushAll) and (not weary) and lowStam and now - hurtAt <= HIT_KEEP then
 						weary, wearyAt = true, now
 						note(string.format("stamina %.0f, backing off to recover", cd.Stamina.Value))
-					elseif weary and now - wearyAt >= WEARY_MIN and (cd.Stamina.Value >= STAM_READY or now - wearyAt >= WEARY_MAX) then
+					elseif weary and now - wearyAt >= wMin and (cd.Stamina.Value >= STAM_READY or now - wearyAt >= WEARY_MAX) then
 						weary = false
 					end
 					-- คนโดนรัวให้ยกการ์ดค้าง (แล้วสวนตอนอีกฝ่ายหมดพลัง) ไม่ต้องสลับไปมาทุก tick
@@ -1962,7 +1993,7 @@ local function runMatch(s)
 					elseif cd.CanWalk.Value and not cd.Cutscene.Value and dist > 0.05 then
 						if weary then
 							-- ถอยเฉียงออก (เดินหลังล้วนช้ากว่าเลยโดนตามมาทัน) พอได้ระยะแล้วหยุดยืนรอพลังฟื้น
-							MOVE = if dist < BACK_DIST then stickAlong((-toOpp.Unit + Vector3.yAxis:Cross(toOpp.Unit) * side).Unit) else Vector3.zero
+							MOVE = if dist < backStop then stickAlong((-toOpp.Unit + Vector3.yAxis:Cross(toOpp.Unit) * side).Unit) else Vector3.zero
 						else
 							-- Keep the pocket: step back in when pushed out of reach, hold ground inside it.
 							-- v1.49: ขอบเดินเข้าผูกกับระยะที่หมัดลงจริง (s.range) ไม่ใช่ค่าคงที่ 6.0
@@ -2349,7 +2380,19 @@ local function runMatch(s)
 			end
 			stlText = table.concat(parts, ".")
 		end
-		local snap = string.format("%s cfg=%s | %ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s og %s opd %s ost %s m1 %s m2 %s fn %s pm %s dp %s nr %s stl %s",
+		-- v1.52 frs = ในเวลาที่ถูกนับเป็น far ทั้งหมด เป็นก้อนไหนบ้าง w=walk s=swing l=lock b=back
+		-- (เปอร์เซ็นต์ของ far ไม่ใช่ของทั้งแมท = เอา 4 ตัวบวกกันได้ ~100 แล้วเทียบว่า wearyNearOn ควรขยับก้อนไหน)
+		local frsText = "-"
+		local farTot = FARS.back + FARS.lock + FARS.swing + FARS.walk
+		if farTot > 0 then
+			frsText = table.concat({
+				"w" .. math.floor(100 * FARS.walk / farTot + 0.5),
+				"s" .. math.floor(100 * FARS.swing / farTot + 0.5),
+				"l" .. math.floor(100 * FARS.lock / farTot + 0.5),
+				"b" .. math.floor(100 * FARS.back / farTot + 0.5),
+			}, "/")
+		end
+		local snap = string.format("%s cfg=%s | %ds score %s T%s/L%s/P%s rate %s opp %s(%s) ease %ss close %ss stunP %s tradeP %s thr %s hvy %s pd %s/%s fire %s pdHvy %s cut %s fop %s/%s pdb %s gb %s ub %s adr %s pdm %s mh %s og %s opd %s ost %s m1 %s m2 %s fn %s pm %s dp %s nr %s stl %s frs %s",
 			tostring(rec.ver), cfgTag,
 			rec.lastSec, tostring(rec.score), tostring(rec.thrown), tostring(rec.landed), tostring(rec.pw),
 			tostring(rec.myRate), tostring(rec.opp), tostring(rec.oppStyle), tostring(rec.easeSec), tostring(rec.closeSec),
@@ -2361,7 +2404,7 @@ local function runMatch(s)
 			string.format("%d/%d", m1T, m1L), string.format("%d/%d", m2T, m2L),
 			string.format("%d/%d", fnT, fnL), string.format("%d/%d", pmT, pmL),
 			string.format("%d/%d/%d", dpSeen, dpF, dpL),
-			string.format("%d/%d", nrN, nrF), stlText)
+			string.format("%d/%d", nrN, nrF), stlText, frsText)
 		if got then
 			logLine("MATCH", string.format("#%d PAID +%ss %s prize %s", rec.done,
 				tostring((store.crate or {}).after or 0), snap, tostring(rec.prize)))

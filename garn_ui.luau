@@ -91,6 +91,7 @@ local DEFAULTS = {
 	dashPunishOn = false,
 	reachGateOn = false,
 	chainOn = false,
+	wearyNearOn = false,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -1129,6 +1130,12 @@ addToggle(fightSec, fightOrd, {
 	flag = "ChainOn",
 	label = "ต่อยต่อทันทีหลังหมัดลง",
 	desc = "เปิด = หมัดก่อนหน้าลงปุ๊บ ส่งลูกถัดไปต่อทันที ไม่รอจังหวะเดิม | ปิด = เหมือนเดิม | มีผลตั้งแต่แมทถัดไป",
+})
+addToggle(fightSec, fightOrd, {
+	key = "wearyNearOn",
+	flag = "WearyNearOn",
+	label = "ถอยพักสั้นลง (ยืนใกล้ขึ้น)",
+	desc = "เปิด = พลังหมดแล้วถอยแค่พ้นระยะหมัด+1 แล้วพักสั้นลง (เดิมถอยไป 9 พัก 2.5วิ) | เสี่ยงโดนตีระหว่างพักมากขึ้น | ปิด = เหมือนเดิม | มีผลตั้งแต่แมทถัดไป",
 })
 addToggle(fightSec, fightOrd, {
 	key = "ultOn",

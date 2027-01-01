@@ -64,6 +64,7 @@ local DEFAULTS = {
 	dashPunishOn = false,
 	reachGateOn = false,
 	chainOn = false,
+	wearyNearOn = false,
 	questOn = true,
 	questScan = 15,
 	afkOn = true,
@@ -592,6 +593,16 @@ farmTab:CreateToggle({
 	value = cfg.chainOn,
 	callback = function(on)
 		cfg.chainOn = on
+	end,
+})
+farmTab:CreateToggle({
+	name = "ถอยพักสั้นลง (ยืนใกล้ขึ้น)",
+	description = "ตอนพลังหมดจะถอยไปพัก: เดิมถอยจนห่าง 9 แล้วหยุดพักอย่างน้อย 2.5 วิ | เปิด = ถอยแค่พ้นระยะหมัด +1 แล้วหยุด, พักอย่างน้อย 1.2 วิ "
+		.. "=(เวลาที่ยืนไกลเกินระยะหายไป แต่เสี่ยงโดนตีระหว่างพักมากขึ้น เพราะโดนตีแล้วการฟื้นพลังเริ่มใหม่) | ปิด = เหมือนเดิมทุกประการ | มีผลตั้งแต่แมทถัดไป",
+	flag = "WearyNearOn",
+	value = cfg.wearyNearOn,
+	callback = function(on)
+		cfg.wearyNearOn = on
 	end,
 })
 farmTab:CreateToggle({
